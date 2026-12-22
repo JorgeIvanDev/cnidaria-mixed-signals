@@ -1,5 +1,5 @@
 // Shares the main thread between models. V0.5 ran face and pose back to back in the same frame every
-// 140 ms whatever they cost, so slow phones stalled the UI and dropped microphone blocks.
+// 140 ms whatever they cost. With 80 ms models that took 99% of wall time in a browser test.
 export class Scheduler {
   /** `hz`: desired rate. `duty`: largest share of wall time the model may use. */
   constructor(tasks = { face: { hz: 15, duty: 0.4 }, pose: { hz: 5, duty: 0.2 } }) {

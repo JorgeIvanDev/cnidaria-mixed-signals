@@ -1,4 +1,4 @@
-// Runs on the audio thread, so a slow vision frame no longer drops microphone blocks.
+// Runs on the audio thread, so capture does not depend on how busy the main thread is.
 class Capture extends AudioWorkletProcessor {
   constructor() { super(); this.buf = new Float32Array(2048); this.n = 0; this.frame = 0; }
   process(inputs) {
