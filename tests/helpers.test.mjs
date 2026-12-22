@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+const source=await readFile(new URL('../src/helpers.js',import.meta.url),'utf8');
+const {H}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
+test('resampling preserves constant signal',()=>{const a=H.resample(new Float32Array(48000).fill(.5),48000);assert.equal(a.length,16000);assert.ok(a.every(x=>x===.5))});
+test('silence has no pitch',()=>{assert.deepEqual(H.audio(new Float32Array(4096),48000),{db:-100,pitch:null})});
+test('phase boundaries',()=>{assert.deepEqual([-1,0,5,15,25,30].map(H.phase),[null,'quiet','speech','laughter','quiet_end',null])});
+test('missing landmarks unavailable',()=>{assert.deepEqual(H.face([],640,480),{});assert.deepEqual(H.pose([],640,480),{})});
+test('median excludes invalid values',()=>{assert.equal(H.med([1,3,NaN,null]),2);assert.equal(H.med([]),null)});
+test('candidate grouping',()=>{assert.deepEqual(H.eventGroups([{start:0,end:1,score:.1},{start:1,end:2,score:.2},{start:3,end:4,score:.01}],.05),[{start:0,end:2,peak:.2}])});
+test('classification distinguishes top label and laugh score',()=>{const r=H.classify([{classifications:[{categories:[{categoryName:'Speech',score:.8},{categoryName:'Laughter',score:.1}]}]}]);assert.equal(r.top,'Speech');assert.equal(r.score,.1)});
