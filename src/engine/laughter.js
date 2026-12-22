@@ -56,3 +56,16 @@ export function compare(windows, threshold) {
     return { phase, n: a.length, hits: a.filter(w => w.score >= threshold).length, peak: a.length ? Math.max(...a.map(w => w.score)) : null };
   });
 }
+
+/**
+ * One microphone hears everyone, so an event belongs to the group. Each person's own face movement is
+ * listed next to it; that shows who was moving, not who made the sound.
+ */
+export function corroborateGroup(events, people) {
+  const each = people.map(p => corroborate(events, p.rows, p.baseline));
+  return events.map((e, i) => {
+    const list = each.map((x, k) => ({ person: k + 1, mouth: x[i].mouth, smile: x[i].smile, face: x[i].face })), known = list.filter(p => p.face !== null);
+    const face = known.length ? known.some(p => p.face) : null, rhythmic = e.rhythm >= 0.4;
+    return { ...e, face, rhythmic, people: list, evidence: ['model', face && 'face', rhythmic && 'rhythm'].filter(Boolean).join(' + ').replace(/^model$/, 'model only') };
+  });
+}

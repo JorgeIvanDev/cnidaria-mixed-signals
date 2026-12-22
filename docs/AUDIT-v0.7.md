@@ -48,12 +48,22 @@ Yaw + is toward the subject's left. Pitch + is chin up. Roll + is toward the sub
 
 | Event | `detail` |
 |---|---|
-| `ms:row` | `{t, <metric>…, q: {metric: confidence}, why: {metric: reason}}`, about 10 per second |
+| `ms:row` | `{t, <metric>…, q: {metric: confidence}, why: {metric: reason}}`, about 10 per second. Flat fields are the shared audio and person 1. In group scans `people` holds persons 2-4 in the same shape, each with a `person` number |
 | `ms:audio` | `{start, end, score, top, topScore, speech, labels, rhythm, phase}` |
-| `ms:calibration` | per metric `{status, n, centre, spread, scale}` |
+| `ms:calibration` | `{person, metrics: {metric: {status, n, centre, spread, scale}}}`, once per person and again after a restart |
 | `ms:state` | `{face, pose, audio, stopped?}` |
 
 A key absent from both a row and its `why` means no new result in that row. Never draw missing data as zero. Metric names, units and digits are in `METRICS` (`src/engine/measurement.js`).
+
+## Group scans (2-4 people)
+
+- Choose the number of people first. Each person ticks their own consent box, any one of them can stop the scan by unticking it, and consent is cleared after every group scan.
+- More people in view than agreed: those frames are discarded, and three within 1.5 s stop the scan.
+- P1-P4 are positions tracked from frame to frame, left to right in the preview. **There is no face recognition.** Readings are withheld while people overlap. If someone returns while several places are empty, their baseline restarts.
+- A person who swaps places out of view, or a stranger who takes an absent person's place, cannot be detected.
+- One microphone hears everyone. Laughter belongs to the group; face movement per person is listed beside it and does not prove who laughed.
+- The report describes each person separately. It makes no comparison between people and infers nothing about their relationship.
+- Expect lower rates and confidence with more people: faces are smaller and models do more work. Range and speed with four real people are untested.
 
 ## Remaining weaknesses, in priority order
 
