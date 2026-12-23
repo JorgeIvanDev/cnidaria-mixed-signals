@@ -13,14 +13,14 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, engine: chromium }
-          - { os: macos-14, engine: webkit }
+          - { os: macos-latest, engine: webkit }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - run: pip install playwright==1.55.0 && python -m playwright install --with-deps ${{ matrix.engine }}
+      - run: pip install playwright && python -m playwright install --with-deps ${{ matrix.engine }}
       - run: python tests/e2e/lab.py ${{ matrix.engine }}
       - uses: actions/upload-artifact@v4
         if: always()
