@@ -28,8 +28,8 @@ failures, pages, scenarios = [], [], []
 def check(name, ok, info=''):
     print(('PASS ' if ok else 'FAIL ') + name + (f'  [{info}]' if info != '' else ''), flush=True)
     if not ok: failures.append(name)
-def scenario(name, mock_only=False):
-    def add(f): scenarios.append((name, mock_only, f)); return f
+def scenario(name, only=None): # only: 'mock' or 'real'
+    def add(f): scenarios.append((name, only, f)); return f
     return add
 med = lambda x: sorted(x)[len(x) // 2] if x else None
 def metric(person, key): return next(m for m in person['summary'] if m['key'] == key)
@@ -38,11 +38,11 @@ PHONE = dict(viewport={'width': 390, 'height': 844}, device_scale_factor=2, has_
 # Software WebGL for the models, and ordinary software drawing for everything else.
 FLAGS = cli.args.split() if cli.args is not None else ['--enable-unsafe-swiftshader']
 
-def open_page(people, mock=None, init='', offline=False, size=(1280, 720), freeze=None, **ctx):
+def open_page(people, mock=None, init='', offline=False, size=(1280, 720), freeze=None, dark=None, **ctx):
     c = browser.new_context(accept_downloads=True, **ctx); page = c.new_page(); pages.append(page); page.errs = []; page.external = []
     page.on('pageerror', lambda e: page.errs.append(str(e)))
     c.on('request', lambda r: page.external.append(r) if not r.url.startswith((BASE, 'blob:', 'data:')) else None)
-    page.add_init_script(f'window.__scene={json.dumps({"people": people, "w": size[0], "h": size[1], "freeze": freeze})};{init};window.__ev={{}};for(const n of ["row","audio","calibration","state"])document.addEventListener("ms:"+n,()=>__ev[n]=(__ev[n]||0)+1)')
+    page.add_init_script(f'window.__scene={json.dumps({"people": people, "w": size[0], "h": size[1], "freeze": freeze, "dark": dark})};{init};window.__ev={{}};for(const n of ["row","audio","calibration","state"])document.addEventListener("ms:"+n,()=>__ev[n]=(__ev[n]||0)+1)')
     if not REAL:
         body = MOCK.replace('BASE', BASE).replace('CONFIG', json.dumps(mock or {}))
         c.route('https://**/*', lambda r: r.abort() if offline else r.fulfill(body=body, content_type='text/javascript', headers={'access-control-allow-origin': '*'}))
@@ -71,7 +71,9 @@ def solo():
     page = open_page([{'x': 0.5, 'y': 0.3, 'h': 900, 'talks': True, 'laughs': True}], {'throwOnce': True, 'ghost': True, 'faceMs': 12, 'poseMs': 15}, **PHONE)
     start(page); page.wait_for_timeout(20000); shot(page, 'solo'); done(page, 30); r = export(page); P = r['people'][0]; facts(page, r)
     check('guided scan completes', r['complete'] and not page.errs, page.errs)
-    check('vision runs in the background', r['capture'].get('vision') == 'worker', r['capture'])
+    # Desktop WebKit on Linux has no WebGL inside workers, so there the real models must fall back to the page.
+    check('vision runs in the background', r['capture'].get('vision') == 'worker' or (REAL and cli.engine == 'webkit' and sys.platform == 'linux'), r['capture'])
+    check('picture clarity is measured', (P['pictureClarity'] or 0) > 15, P['pictureClarity'])
     check('head tilt matches the drawing', close_to(metric(P, 'headTilt')['median'], 10, 2.5), metric(P, 'headTilt'))
     check('baseline ready', all(P['calibration'][k]['status'] == 'ready' for k in ['headTilt', 'headYaw', 'mouthOpen']), {k: v['status'] for k, v in P['calibration'].items()})
     check('room noise learned', r['audio']['noiseLearned'])
@@ -145,6 +147,16 @@ def portrait():
     page = open_page([{'x': 0.5, 'y': 0.3, 'h': 700}], size=(720, 1280)); r = scan(page, 7 if REAL else 4); m = metric(r['people'][0], 'headTilt'); facts(page, r)
     check('portrait camera works', m['n'] > 10 and close_to(m['median'], 10, 4), (m['n'], m['median']))
 
+@scenario('dark room', 'real')
+def dark_room():
+    # One person with a 67 px face and a slightly open mouth; after 7 seconds the light drops to a third.
+    page = open_page([{'x': 0.5, 'h': 640, 'mouth': 0.5}], dark=7); start(page, 'quick'); page.wait_for_timeout(14000); told = page.text_content('#status'); page.wait_for_timeout(2000); page.click('#stop'); r = export(page); facts(page, r)
+    got = lambda key, a, b: [x[key] for x in r['rows'] if key in x and a < x['t'] < b]; tilt, late = got('headTilt', 9, 99), {x['why'].get('mouthOpen') for x in r['rows'] if x['t'] > 9.5}
+    print('      clarity', r['people'][0]['pictureClarity'], {k: [(med(got(k, a, b)), len(got(k, a, b))) for a, b in ((1, 7), (9.5, 99))] for k in ('headTilt', 'headYaw', 'headPitch', 'mouthOpen', 'irisOffset')}, flush=True)
+    check('bright: small face gives mouth and iris readings', len(got('mouthOpen', 1, 7)) > 10 and len(got('irisOffset', 1, 7)) > 10)
+    check('dark: fine detail is withheld and the reason shown', len(got('mouthOpen', 9.5, 99)) <= 2 and 'too dark or grainy' in late and 'dark and grainy' in told, (late, told))
+    check('dark: head tilt still measured', len(tilt) > 5 and close_to(med(tilt), 10, 4), (med(tilt), len(tilt)))
+
 @scenario('frozen camera')
 def frozen():
     # The picture stops for four seconds while sound goes on, as after a call on a phone.
@@ -162,7 +174,7 @@ def fallbacks():
     page = open_page([{'x': 0.5}], init=OLD); r = scan(page, 9 if REAL else 5); facts(page, r)
     check('very old browser: still measures, and reports any lost sound', r['capture']['capture'] == 'ScriptProcessor' and len(r['windows']) >= 3 and metric(r['people'][0], 'headTilt')['n'] > 10 and not page.errs, (len(r['windows']), r['audio']['gaps'], page.errs))
 
-@scenario('model trouble', mock_only=True)
+@scenario('model trouble', 'mock')
 def model_trouble():
     page = open_page([{'x': 0.5}], {'noWorker': True}); r = scan(page, 3); page.context.close()
     check('worker that cannot run the models falls back', r['capture'].get('vision') == 'main' and metric(r['people'][0], 'headTilt')['n'] > 10, r['capture'])
@@ -177,8 +189,8 @@ def model_trouble():
 
 with sync_playwright() as p:
     browser = getattr(p, cli.engine).launch(args=FLAGS if cli.engine == 'chromium' else []); print(cli.engine, browser.version, 'real models' if REAL else 'mock models', flush=True)
-    for name, mock_only, run in scenarios:
-        if (cli.only and name not in cli.only.split(',')) or (mock_only and REAL): continue
+    for name, only, run in scenarios:
+        if (cli.only and name not in cli.only.split(',')) or only == ('mock' if REAL else 'real'): continue
         try: run()
         except Exception as e:
             check(f'scenario "{name}" ran to the end', False, str(e).splitlines()[0][:200])

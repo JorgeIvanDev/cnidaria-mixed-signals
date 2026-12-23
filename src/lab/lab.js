@@ -1,7 +1,7 @@
 import { babble, drawFace, drawPerson, giggle, rng, scene } from './synth.js';
 import { measureFace } from '../engine/face.js';
 import { cropFor, fromCrop } from '../engine/roi.js';
-import { light } from '../vision-core.js';
+import { clarity } from '../vision-core.js';
 const A = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@0.10.22-rc.20250304', V = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21', M = 'https://storage.googleapis.com/mediapipe-models/';
 const $ = id => document.getElementById(id), say = s => { $('out').textContent += s + '\n'; }, pause = () => new Promise(r => setTimeout(r, 10));
 const f = (x, d = 2) => Number.isFinite(x) ? x.toFixed(d) : '-', med = a => { const b = [...a].sort((x, y) => x - y); return b[b.length >> 1]; };
@@ -55,10 +55,9 @@ $('run').onclick = async () => {
     };
     say('face  picture  found  eye px | tilt mean/spread  turn  nod | iris mean/spread (conf) | mouth mean/spread');
     for (const size of [200, 120, 90, 67, 50, 40, 30, 22]) for (const kind of ['clean', 'noisy', 'soft', 'dark']) {
-      const got = [], lights = []; for (let k = 0; k < (kind === 'clean' ? 3 : 10); k++) { const x = 640 + 3 * r(), y = 330 + 3 * r(); scene(c, 1280, 720); drawFace(c, { x, y, size, roll: 12, gazeX: G, mouth: 0.3 }); const box = cropFor({ x, y, size: size * 1.28 }); spoil(x, y, box.side + 8, kind); k2.fillRect(0, 0, 256, 256); k2.drawImage(full, box.x, box.y, box.side, box.side, 0, 0, 256, 256); const q = img.detect(crop), lit = light(crop, 256 / box.side); lights.push(lit); if (q.faceLandmarks[0]) got.push(measureFace(fromCrop(q.faceLandmarks[0], box, 1280, 720), 1280, 720, q.faceBlendshapes[0].categories, q.facialTransformationMatrixes[0], true)); }
+      const got = [], lights = []; for (let k = 0; k < (kind === 'clean' ? 3 : 10); k++) { const x = 640 + 3 * r(), y = 330 + 3 * r(); scene(c, 1280, 720); drawFace(c, { x, y, size, roll: 12, gazeX: G, mouth: 0.3 }); const box = cropFor({ x, y, size: size * 1.28 }); spoil(x, y, box.side + 8, kind); k2.fillRect(0, 0, 256, 256); k2.drawImage(full, box.x, box.y, box.side, box.side, 0, 0, 256, 256); const q = img.detect(crop), clear = clarity(crop, 256 / box.side); lights.push(clear); if (q.faceLandmarks[0]) got.push(measureFace(fromCrop(q.faceLandmarks[0], box, 1280, 720), 1280, 720, q.faceBlendshapes[0].categories, q.facialTransformationMatrixes[0], true)); }
       const stat = key => { const v = got.map(m => m.raw?.[key] ?? m.values[key]).filter(Number.isFinite); if (!v.length) return ['-', '-']; const m = v.reduce((a, b) => a + b, 0) / v.length; return [m, Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length)]; }, [t, y, p, i, o] = ['headTilt', 'headYaw', 'headPitch', 'irisOffset', 'mouthOpen'].map(stat), conf = med(got.map(m => m.q.irisOffset ?? 0).concat(0)), n = (v, d) => typeof v === 'number' ? v.toFixed(d) : v;
-      const bright = med(lights.map(l => l.mean)), clarity = med(lights.map(l => l.clarity));
-      say(`${size}px ${kind.padEnd(5)} ${got.length}/${kind === 'clean' ? 3 : 10}  ${n(size * 0.22, 0)} | ${n(t[0], 1)}/${n(t[1], 1)}  ${n(y[0], 1)}/${n(y[1], 1)}  ${n(p[0], 1)}/${n(p[1], 1)} | ${n(i[0], 3)}/${n(i[1], 3)} (${n(conf, 2)}) | ${n(o[0], 3)}/${n(o[1], 3)} | light ${n(bright, 0)} clarity ${n(clarity, 1)}`);
+      say(`${size}px ${kind.padEnd(5)} ${got.length}/${kind === 'clean' ? 3 : 10}  ${n(size * 0.22, 0)} | ${n(t[0], 1)}/${n(t[1], 1)}  ${n(y[0], 1)}/${n(y[1], 1)}  ${n(p[0], 1)}/${n(p[1], 1)} | ${n(i[0], 3)}/${n(i[1], 3)} (${n(conf, 2)}) | ${n(o[0], 3)}/${n(o[1], 3)} | clarity ${n(med(lights), 1)}`);
     }
   });
   $('state').textContent = 'Done';

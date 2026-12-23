@@ -1,7 +1,7 @@
 // Turns a finished scan into the on-page report and the exported file. No page code.
 import { METRICS, summarise } from './measurement.js';
 import { compare } from './laughter.js';
-import { finite } from './math.js';
+import { finite, median } from './math.js';
 
 const SOURCE = Object.fromEntries(METRICS.map(m => [m.key, m.source]));
 const audioOnly = list => list.filter(m => SOURCE[m.key] === 'audio'), notAudio = list => list.filter(m => SOURCE[m.key] !== 'audio');
@@ -31,6 +31,7 @@ export function reportText(scan, { chosen, settings = {}, marks = [], soundReady
     ...scan.people.flatMap((p, i) => {
       const c = p.calibrator.counts(), kept = scan.trusted(p), out = p.rows.length - kept.length, all = summarise(kept);
       return ['', ...(group ? [`Person ${i + 1}`] : []), `Baseline metrics: ${c.ready} ready, ${c.unstable + c.drifting} not steady, ${c.insufficient} insufficient${p.late ? ' (measured late, may not be neutral)' : ''}`,
+        ...(p.clarities.length ? [`Picture clarity: ${median(p.clarities).toFixed(0)} (${median(p.clarities) < 4.5 ? 'dark and grainy: fine detail was left out' : 'fine'})`] : []),
         ...p.doubts.map(d => `${d.from.toFixed(1)}–${d.until.toFixed(1)} s: ${d.settled ? (d.swapped ? 'swapped places, told apart by clothing' : 'recognised again by clothing') : 'could not tell who is who'}`),
         ...(out ? [`Left out because it could be someone else: ${out} of ${p.rows.length} rows`] : []), ...(group ? notAudio(all) : all).map(line)];
     }),
@@ -45,7 +46,7 @@ export function exportData(scan, { version, runtime, complete, promptsFollowed, 
     threshold: { chosen, used: th.value, raisedForRoomNoise: th.raised }, states, capture: settings,
     audio: { blocks: scan.blocks, silentBlocks: scan.silentBlocks, clippedBlocks: scan.clippedBlocks, gaps: scan.sound?.pipeline.gaps ?? 0, peakDbfs: scan.peak, skippedWindows: scan.skipped, noiseLearned: !!scan.noise },
     frames: scan.frames, withheldFrames: scan.guard.total, performance: { ...scan.scheduler.stats(), pictureToResultMs: delay === null ? null : 1000 * delay }, frameClock: clock,
-    people: scan.people.map((p, i) => ({ person: i + 1, calibration: p.calibrator.result, baselineLate: p.late, restarts: p.restarts, doubts: p.doubts, withheldResults: p.withheld, unsureRows: p.rows.length - scan.trusted(p).length, mouthToSound: scan.lag(p), summary: notAudio(summarise(scan.trusted(p))) })),
+    people: scan.people.map((p, i) => ({ person: i + 1, calibration: p.calibrator.result, baselineLate: p.late, restarts: p.restarts, doubts: p.doubts, withheldResults: p.withheld, pictureClarity: median(p.clarities), unsureRows: p.rows.length - scan.trusted(p).length, mouthToSound: scan.lag(p), summary: notAudio(summarise(scan.trusted(p))) })),
     sharedAudio: audioOnly(summarise(scan.rows)), events: scan.events(chosen), phaseComparison: scan.seconds === 30 ? compare(scan.windows, th.value) : null, marks, windows: scan.windows, rows: scan.rows, errors,
   }, (k, v) => round(v));
 }

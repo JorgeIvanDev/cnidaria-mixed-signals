@@ -41,8 +41,12 @@ export function orientationFromLandmarks(P) {
   return Z && anglesFromAxes(X, cross(Z, X), Z);
 }
 
-/** `keepRaw` also records values that were withheld for low confidence, for the engine lab only. */
-export function measureFace(landmarks, width, height, blendshapes = [], matrix = null, keepRaw = false) {
+/**
+ * `keepRaw` also records values that were withheld for low confidence, for the engine lab only. `clarity` is how far
+ * detail stands above camera noise in this picture (vision-core.js), or null when unknown. Brightness itself is
+ * deliberately not used: it would lower confidence for people with darker skin.
+ */
+export function measureFace(landmarks, width, height, blendshapes = [], matrix = null, keepRaw = false, clarity = null) {
   const out = new Reading(keepRaw);
   if (!landmarks?.length) return out.missAll('face', 'no face');
   if (landmarks.length < 478 || !(width > 0) || !(height > 0)) return out.missAll('face', 'incomplete landmarks');
@@ -55,15 +59,18 @@ export function measureFace(landmarks, width, height, blendshapes = [], matrix =
   for (const p of landmarks) if (p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1) inside++;
   const base = ramp(span, 6, 34) * ramp(inside / landmarks.length, 0.8, 1);
   const baseWhy = inside / landmarks.length < 0.95 ? 'face partly out of frame' : 'face too small';
+  // Grain hides fine detail first on small faces. On dark drawings of 67 px and less the real model halved the iris
+  // offset, shrank mouth openings and spread turn and nod by 3-5 degrees, while head tilt stayed within one degree.
+  const detail = finite(clarity) ? ramp(clarity * span / 40, 2.2, 6) : 1, grain = finite(clarity) ? 0.6 + 0.4 * ramp(clarity, 2, 7) : 1, dim = detail < 0.6;
 
   const check = orientationFromMatrix(matrix), o = orientationFromLandmarks(P);
   // Two readings of the same landmarks that disagree strongly mean the fit is poor.
   const clash = check && o ? Math.max(Math.abs(check.yaw - o.yaw), Math.abs(check.pitch - o.pitch), Math.abs(check.roll - o.roll)) : null;
   const oq = base * (clash === null ? 0.8 : 1 - 0.8 * ramp(clash, 10, 25));
-  const ow = base < 0.35 ? baseWhy : 'head fit unreliable';
-  out.set('headTilt', o?.roll, oq, ow).set('headYaw', o?.yaw, oq, ow).set('headPitch', o?.pitch, oq, ow);
+  const ow = base < 0.35 ? baseWhy : dim ? 'too dark or grainy' : 'head fit unreliable';
+  out.set('headTilt', o?.roll, oq * (0.7 + 0.3 * detail), ow).set('headYaw', o?.yaw, oq * (0.5 + 0.5 * detail), ow).set('headPitch', o?.pitch, oq * (0.5 + 0.5 * detail) * grain, ow);
   const turn = o ? Math.max(Math.abs(o.yaw), Math.abs(o.pitch)) : 90;
-  const frontal = 1 - ramp(turn, 35, 65), fw = base < 0.35 ? baseWhy : 'head turned too far';
+  const frontal = 1 - ramp(turn, 35, 65), fw = base < 0.35 ? baseWhy : dim && frontal > 0.6 ? 'too dark or grainy' : 'head turned too far';
 
   const shapes = Object.fromEntries((blendshapes || []).map(s => [s.categoryName, s.score]));
   const eyes = Object.values(EYES).map(e => {
@@ -75,26 +82,26 @@ export function measureFace(landmarks, width, height, blendshapes = [], matrix =
     const closed = shapes[e.blink];
     return {
       open, x: along / len - 0.5, y: upv ? dot(d, upv) / len : null,
-      sizeQ: ramp(projected, 8, 28),
+      sizeQ: ramp(projected, 8, 28), irisQ: ramp(projected, 8, 22), // 15 px eyes gave iris positions as good as 44 px ones; lids are finer
       openQ: ramp(open, 0.08, 0.18) * (finite(closed) ? 1 - ramp(closed, 0.4, 0.7) : 0.9),
     };
   }).filter(Boolean);
-  const eyeQ = eyes.length ? Math.max(...eyes.map(e => e.sizeQ)) : 0, ew = base * frontal >= 0.35 ? 'eyes too small' : fw;
-  out.set('eyeOpen', eyes.length ? eyes.reduce((s, e) => s + e.open, 0) / eyes.length : null, base * frontal * eyeQ, ew);
-  const w = eyes.map(e => e.sizeQ * e.openQ), W = w.reduce((s, x) => s + x, 0);
+  const eyeQ = eyes.length ? Math.max(...eyes.map(e => e.sizeQ)) : 0, ew = base * frontal * detail >= 0.35 ? 'eyes too small' : fw;
+  out.set('eyeOpen', eyes.length ? eyes.reduce((s, e) => s + e.open, 0) / eyes.length : null, base * frontal * eyeQ * detail, ew);
+  const w = eyes.map(e => e.irisQ * e.openQ), W = w.reduce((s, x) => s + x, 0);
   // A closed lid hides the iris; the model still returns a point, but it is a guess.
   if (!eyes.some(e => e.openQ > 0.2)) out.miss('irisOffset', 'eyes closed').miss('irisVertical', 'eyes closed');
   else if (!(W > 0)) out.miss('irisOffset', 'eyes too small').miss('irisVertical', 'eyes too small');
   else {
     const x = eyes.reduce((s, e, i) => s + e.x * w[i], 0) / W, y = eyes.reduce((s, e, i) => s + e.y * w[i], 0) / W;
     const agree = eyes.length < 2 ? 0.6 : 1 - ramp(Math.abs(eyes[0].x - eyes[1].x), 0.1, 0.35);
-    const iq = base * frontal * Math.max(...w) * agree;
-    const why = base * frontal < 0.35 ? fw : agree < 0.5 ? 'eyes disagree' : 'eyes too small or narrowed';
+    const iq = base * frontal * Math.max(...w) * agree * detail * grain;
+    const why = base * frontal < 0.35 ? fw : agree < 0.5 ? 'eyes disagree' : dim ? 'too dark or grainy' : 'eyes too small or narrowed';
     // Outside the corners by a wide margin is a tracking failure, not an iris position.
     out.set('irisOffset', Math.abs(x) <= 0.6 ? x : null, iq, why, 'iris tracking lost').set('irisVertical', Math.abs(y) <= 0.6 ? y : null, iq, why, 'iris tracking lost');
   }
 
-  const mq = base * frontal;
+  const mq = base * frontal * detail;
   out.set('mouthOpen', norm(sub(P(13), P(14))) / span, mq, fw).set('mouthWidth', norm(sub(P(61), P(291))) / span, mq, fw);
   const pair = (l, r) => finite(shapes[l]) && finite(shapes[r]) ? (shapes[l] + shapes[r]) / 2 : null;
   out.set('smile', pair('mouthSmileLeft', 'mouthSmileRight'), mq, fw)

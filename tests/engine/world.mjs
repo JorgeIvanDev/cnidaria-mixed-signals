@@ -9,7 +9,7 @@ export const talking = t => t > 5.5 && Math.sin(t * 7.3) + Math.sin(t * 4.1 + 1)
 const at = (v, t) => typeof v === 'function' ? v(t) : v;
 
 /** people: [{ x, y, size, look, talks, laughs, from, until }]; x, y, size may be functions of time (pixels). */
-export function simulate(people, { seconds = 30, agreed = people.length, W = 1280, H = 720, faceMs = 8, poseMs = 20, fps = 30, background = true, bodies = true, sound = true, seed = 1, fail = () => false } = {}) {
+export function simulate(people, { seconds = 30, agreed = people.length, W = 1280, H = 720, faceMs = 8, poseMs = 20, fps = 30, background = true, bodies = true, sound = true, seed = 1, fail = () => false, clarity = null } = {}) {
   const r = rng(seed), log = [], events = [], jitter = s => s * (r() + r() + r() - 1.5) * 1.15;
   const scan = new Scan({ people: agreed, seconds, background, log: x => log.push(x), emit: (name, detail) => events.push([name, detail]), classify: x => {
     // Speech is a 200 Hz tone and laughter a 600 Hz tone in this world; the stub listens to what it is given.
@@ -19,16 +19,18 @@ export function simulate(people, { seconds = 30, agreed = people.length, W = 128
   const now = t => people.map((p, i) => ({ i, p, x: at(p.x, t), y: at(p.y ?? 200, t), size: at(p.size ?? 100, t), here: t >= (p.from ?? 0) && t < (p.until ?? 1e9), mouth: p.laughs && t > 16 && t < 23 ? 2 : p.talks && talking(t) ? 1.6 : 0.3 })).filter(q => q.here);
   const shown = (all, q) => !all.some(o => o !== q && o.size > q.size && Math.hypot(o.x - q.x, o.y - q.y) < 0.45 * o.size) && r() > 0.02;
   const looks = (all, q) => { const front = all.find(o => o !== q && o.size > q.size && Math.abs(o.x - q.x) < 1.2 * o.size), v = q.p.look || [0, 0, 0]; return v.map((c, k) => (front ? 0.4 * c + 0.6 * (front.p.look || [0, 0, 0])[k] : c) + jitter(0.06)); };
+  let judged = -9;
   const answer = job => {
     const all = now(job.at);
     if (job.kind === 'pose') {
       const seen = bodies ? all.filter(q => q.size > 45 && shown(all, q)) : [], out = seen.map(q => { const b = body(), put = (k, dx, dy) => { b.lm[k] = { ...b.lm[k], x: (q.x + dx * q.size + jitter(4)) / W, y: (q.y + dy * q.size + jitter(4)) / H }; }; put(0, 0, 0); put(7, 0.37, 0); put(8, -0.37, 0); put(11, 0.8, 1.15); put(12, -0.8, 1.15); put(23, 0.4, 3.3); put(24, -0.4, 3.3); return b; });
       return { poses: out.map(b => b.lm), worlds: out.map(b => b.world), looks: seen.map(q => looks(all, q)), ms: poseMs };
     }
+    const judge = clarity && job.at - judged > 0.5; if (judge) judged = job.at; // as in vision.js: twice a second
     const views = job.views.map(v => {
       const w = v ? v.side : W, h = v ? v.side : H, ox = v ? v.x : 0, oy = v ? v.y : 0;
       const seen = all.filter(q => q.size / w > 0.11 && q.x > ox + 0.2 * q.size && q.x < ox + w - 0.2 * q.size && q.y > oy + 0.2 * q.size && q.y < oy + h - 0.2 * q.size && shown(all, q)).sort(() => r() - 0.5).slice(0, agreed + 1);
-      return { faces: seen.map(q => face({ roll: TILT[q.i], mouth: q.mouth, scale: q.size / 17.6, w, h, cx: (q.x - ox) / w, cy: (q.y - oy) / h, noise: () => jitter(0.004 * q.size) })), shapes: seen.map(q => shapes(q.p.laughs && job.at > 16 && job.at < 23 ? { mouthSmileLeft: 0.8, mouthSmileRight: 0.8 } : {})), matrices: seen.map(q => matrix(0, 0, TILT[q.i])) };
+      return { faces: seen.map(q => face({ roll: TILT[q.i], mouth: q.mouth, scale: q.size / 17.6, w, h, cx: (q.x - ox) / w, cy: (q.y - oy) / h, noise: () => jitter(0.004 * q.size) })), shapes: seen.map(q => shapes(q.p.laughs && job.at > 16 && job.at < 23 ? { mouthSmileLeft: 0.8, mouthSmileRight: 0.8 } : {})), matrices: seen.map(q => matrix(0, 0, TILT[q.i])), ...(judge && v ? { clarity: clarity(job.at) } : {}) };
     });
     return { views, ms: faceMs * job.views.length };
   };

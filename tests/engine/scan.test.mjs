@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { owners, simulate, talking } from './world.mjs';
 import { exportData, reportText } from '../../src/engine/report.js';
+import { Scan } from '../../src/engine/scan.js';
 const RED = [0.7, -0.1, 0], BLUE = [-0.5, 0.4, -0.1], GREEN = [-0.4, -0.3, 0], WHITE = [0, 0, 0.5], finite = Number.isFinite;
 const ease = u => { u = Math.min(1, Math.max(0, u)); return u * u * (3 - 2 * u); };
 /** Path through [time, position, duration] steps. */
@@ -38,6 +39,15 @@ test('no bodies found: faces close to the camera still work', () => { const { sc
 test('occasional model errors are survived; a broken model is reported and its metrics marked missing', () => {
   const some = simulate([{ x: 640, size: 160 }], { sound: false, fail: (job, t) => Math.abs(t - 9) < 0.02 }); assert.equal(some.scan.available.face, true); assert.ok(owners(some.scan)[0].right > 250);
   const { scan } = simulate([{ x: 640, size: 160 }], { sound: false, seconds: 10, fail: job => job.kind === 'face' }); assert.equal(scan.available.face, false); assert.ok(scan.rows.length > 10 && scan.rows.every(r => !finite(r.headTilt)));
+});
+test('light goes down mid-scan: fine detail of a distant face stops, tilt goes on, and the person is told why', () => {
+  const run = clarity => simulate([{ x: 640, size: 70 }], { sound: false, seconds: 16, clarity }).scan, scan = run(t => t < 8 ? 25 : 2.5), count = (k, a, b) => scan.rows.filter(r => r.t > a && r.t < b && finite(r[k])).length;
+  assert.ok(count('mouthOpen', 1, 8) > 60 && count('mouthOpen', 9.5, 16) === 0, [count('mouthOpen', 1, 8), count('mouthOpen', 9.5, 16)]); assert.ok(count('headTilt', 9.5, 16) > 60);
+  assert.equal(scan.rows.findLast(r => r.why.mouthOpen).why.mouthOpen, 'too dark or grainy'); assert.match(scan.hint(16), /dark and grainy/); assert.match(reportText(scan, { chosen: 0.02 }), /Picture clarity: \d+/); assert.equal(run(() => 25).hint(16), null);
+});
+test('a frozen camera is missing data with its own reason, and lowers coverage', () => {
+  const scan = new Scan({ seconds: 10 }); for (let t = 0; t < 5; t += 0.05) { scan.interrupted.video = 'camera frozen'; scan.tick(t); } scan.finish(5);
+  assert.ok(scan.rows.length > 8 && scan.rows.every(r => r.why.headTilt === 'camera frozen' && r.why.shoulderTilt === 'camera frozen')); assert.match(scan.hint(5), /frozen/); assert.match(reportText(scan, { chosen: 0.02, settings: { cameraFreezes: 1, cameraFrozenSeconds: 5 } }), /Camera picture froze once, 5 s/);
 });
 test('silence from the microphone is missing data, and rows still complete', () => { const { scan } = simulate([{ x: 640, size: 160 }], { sound: false, seconds: 8 }); assert.ok(scan.rows.length > 50); assert.ok(scan.rows.every(r => !finite(r.db) && r.why.db === 'no audio for this moment')); });
 test('long scans store fewer rows and share repeated reasons', () => { const { scan } = simulate([{ x: 640, size: 160 }], { seconds: 301, sound: false, faceMs: 20 }); assert.ok(scan.rows.length < 301 * 5.5 && scan.rows.length > 301 * 3, scan.rows.length); assert.ok(new Set(scan.rows.map(r => r.why)).size < scan.rows.length / 3); });

@@ -28,6 +28,7 @@ class Person {
     this.tried = -1; this.misses = 0; this.lastFace = null; this.pace = 0; // seconds between face results
     this.bodyAt = null; // when the frame behind the pending body readings was taken
     this.unclear = null; this.unsure = false; this.doubts = []; this.withheld = 0;
+    this.clarity = null; this.judged = -9; this.clarities = []; // picture quality, see vision-core.js
     this.seen = {}; this.smooth = {}; this.display = {}; // for the live tiles
   }
 }
@@ -87,7 +88,7 @@ export class Scan {
     const found = [];
     views.forEach((v, n) => { const crop = job.views[n]; v.faces.forEach((f, k) => {
       const points = crop ? fromCrop(f, crop, width, height) : f, box = faceBox(points, width, height), off = crop ? Math.hypot(box.x - crop.x - crop.side / 2, box.y - crop.y - crop.side / 2) / box.size : 0;
-      const twin = found.findIndex(o => Math.hypot(o.box.x - box.x, o.box.y - box.y) < 0.35 * Math.max(o.box.size, box.size)), entry = { points, box, off, shapes: v.shapes[k], matrix: v.matrices[k] };
+      const twin = found.findIndex(o => Math.hypot(o.box.x - box.x, o.box.y - box.y) < 0.35 * Math.max(o.box.size, box.size)), entry = { points, box, off, shapes: v.shapes[k], matrix: v.matrices[k], clarity: crop && off < 0.6 && box.size > 0.25 * crop.side ? v.clarity : null };
       if (twin < 0) found.push(entry); else if (off < found[twin].off) found[twin] = entry;
     }); });
     if (!job.sweep) { this.frames.faceCrops += job.views.length; this.cropCost += 0.2 * (ms / job.views.length - this.cropCost); }
@@ -99,7 +100,7 @@ export class Scan {
       const p = this.people[i], looked = this.tracker.slots[i] ? sees(this.tracker.slots[i]) : job.sweep === 'all';
       if (p.unclear) { if (index >= 0) p.face = { t, points: found[index].points }; return; } // still drawn, not measured
       if (index < 0) { if (looked) { p.misses++; p.reading.missAll('face', 'no face'); if (p.face && t - p.face.t > 0.4) p.face = null; } return; }
-      const f = found[index], m = measureFace(f.points, width, height, f.shapes, f.matrix); p.misses = 0;
+      const f = found[index], m = measureFace(f.points, width, height, f.shapes, f.matrix, false, this.judge(p, f.clarity, at)); p.misses = 0;
       for (const key of p.jumps.check(m.values, at)) m.miss(key, 'tracking jump');
       if (p.lastFace !== null) p.pace += 0.2 * (Math.min(3, at - p.lastFace) - p.pace); p.lastFace = at; p.face = { t, points: f.points };
       if (finite(m.values.mouthOpen) && !p.unsure) { p.mouth.push({ t: at, v: m.values.mouthOpen }); if (p.mouth.length > 1500) p.mouth.splice(0, 300); }
@@ -107,6 +108,12 @@ export class Scan {
     });
     if (valid) this.frames.faceValid++;
     this.row(at);
+  }
+  /** Picture quality of a person's face. Judged about twice a second, held in between, unknown after two seconds. */
+  judge(p, clarity, at) {
+    if (finite(clarity)) { p.clarities.push(clarity); p.clarity = median(p.clarities.slice(at - p.judged > 2 ? -1 : -3)); p.judged = at; } // one odd picture changes nothing
+    else if (at - p.judged > 2) p.clarity = null;
+    return p.clarity;
   }
   bodies({ poses, worlds, looks = [] }, at, t, width, height) {
     const heads = poses.map((p, k) => ({ k, box: headBox(p, width, height) })).filter(h => h.box);
@@ -158,7 +165,9 @@ export class Scan {
   hint(t) {
     if (this.interrupted.video) return this.interrupted.video === 'camera frozen' ? 'The camera picture is frozen; trying to restart it. Sound is still measured.' : 'Something else is using the camera. Sound is still measured.';
     const near = this.people.map((p, i) => (p.unclear || p.unsure) && this.tracker.live(i, t) ? 'P' + (i + 1) : null).filter(Boolean);
-    return near.length > 1 ? `${near.join(' and ')} are hard to tell apart. Leave a little space between you.` : null;
+    if (near.length > 1) return `${near.join(' and ')} are hard to tell apart. Leave a little space between you.`;
+    const dim = this.people.map((p, i) => p.clarity !== null && p.clarity < 4.5 && this.tracker.live(i, t) ? 'P' + (i + 1) : null).filter(Boolean);
+    return dim.length ? `The picture is dark and grainy${this.solo ? '' : ' around ' + dim.join(' and ')}. More light on the face gives finer readings.` : null;
   }
 
   // ---- Rows ----------------------------------------------------------------------------------------------
