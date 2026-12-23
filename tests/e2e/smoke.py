@@ -134,6 +134,7 @@ def crossing():
     page.context.close()
     # Same shirts, one hidden behind the other for three seconds: position and clothing cannot tell them apart.
     page = open_page([{'x': 0.7, 'path': [[6, 8, 0.5], [11, 13, 0.3]]}, {'x': 0.3, 'path': [[6, 8, 0.5], [11, 13, 0.7]]}]); r = scan(page, 19, people=2); o = owners(r); facts(page, r)
+    print('      LOOKS', json.dumps(page.evaluate('window.__looks||[]')), flush=True)
     print('      readings per half second, 7-14 s:', [[sum(1 for x in rows if 'headTilt' in x and h <= 2 * x['t'] < h + 1) for h in range(14, 28)] for rows in (r['rows'], [q for x in r['rows'] for q in x['people']])], flush=True)
     check('hidden meeting in the same clothes: never a silent mix-up', all(p['wrong'] == 0 for p in o) and any(p['unsure'] > 5 for p in o), (o, [p['doubts'] for p in r['people']]))
 

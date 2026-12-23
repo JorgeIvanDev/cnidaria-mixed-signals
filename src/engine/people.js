@@ -120,6 +120,7 @@ export class PeopleTracker {
 
   /** Clothing colour of slot i, from a view of the body. Ignored while anyone stands close enough to cover it. */
   see(i, look, t) {
+    (globalThis.__looks ||= []).push([+t.toFixed(2), i, look?.map(v => +v.toFixed(2)) ?? null, this.slots.map(s => s && [Math.round(s.x), Math.round(s.y), Math.round(s.size), +(t - s.t).toFixed(2)]), this.knots.length]);
     if (!look || this.indices().some(j => j !== i && this.live(j, t) && gap(this.slots[i], this.slots[j]) < ROOM)) return;
     const knot = this.knots.find(k => k.members.has(i));
     if (knot) { const list = knot.now.get(i) || []; list.push(look); knot.now.set(i, list); return; }

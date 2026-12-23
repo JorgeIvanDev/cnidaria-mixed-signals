@@ -1,0 +1,18 @@
+name: probe
+on: { push: { branches: ['claude/v0.8-probe'] } }
+permissions: { contents: read }
+concurrency: { group: probe, cancel-in-progress: true }
+jobs:
+  mac:
+    strategy: { fail-fast: false, matrix: { os: [macos-14, macos-15, macos-26, macos-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - run: pip install playwright && python -m playwright install webkit
+      - run: for i in 1 2 3 4; do python tests/e2e/smoke.py --real --engine webkit --only crossing || true; done
+      - run: python tests/e2e/smoke.py --real --engine webkit
+        if: always()
+        timeout-minutes: 15
