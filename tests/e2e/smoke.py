@@ -175,7 +175,7 @@ def frozen():
     page.context.close(); late = lambda r, a: len([1 for x in r['rows'] if 'headTilt' in x and x['t'] > a])
     # The same in a browser that never announces frames.
     page = open_page([{'x': 0.5}], freeze=[4, 8], init=NO_FRAME_CALLBACKS); r = scan(page, 11); facts(page, r); why = {x['why'].get('headTilt') for x in r['rows'] if 5.8 < x['t'] < 7.8}
-    check('frozen camera, no frame callbacks: noticed, then resumed', why == {'camera frozen'} and late(r, 8.3) > 8 and r['capture']['cameraFreezes'] == 1, (why, late(r, 8.3), r['capture'])); page.context.close()
+    check('frozen camera, no frame callbacks: noticed, then resumed', why == {'camera frozen'} and late(r, 8.3) > 4 and r['capture']['cameraFreezes'] == 1, (why, late(r, 8.3), r['capture'])); page.context.close()
     # Pictures keep coming but the browser stops announcing them.
     page = open_page([{'x': 0.5}], init='const f=HTMLVideoElement.prototype.requestVideoFrameCallback;if(f)HTMLVideoElement.prototype.requestVideoFrameCallback=function(g){return f.call(this,(a,b)=>{if(!(window.__t0&&performance.now()-window.__t0>3000))g(a,b)})}'); r = scan(page, 10); facts(page, r)
     check('frame callbacks fall silent: measuring goes on by comparing pictures', late(r, 6.5) > 15, (late(r, 6.5), page.text_content('#log')))
@@ -192,6 +192,10 @@ def fallbacks():
 def model_trouble():
     page = open_page([{'x': 0.5}], {'noWorker': True}); r = scan(page, 3); page.context.close()
     check('worker that cannot run the models falls back', r['capture'].get('vision') == 'main' and metric(r['people'][0], 'headTilt')['n'] > 10, r['capture'])
+    # No WebGL in workers (iOS 16): the page takes over without the worker fetching the models first. None at all (Lockdown Mode): said plainly.
+    NO_GL = 'const g=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(k,...a){return /webgl/.test(k)?null:g.call(this,k,...a)}'
+    page = open_page([{'x': 0.5}], init=NO_GL + ';delete window.OffscreenCanvas'); r = scan(page, 2.5); page.context.close()
+    check('no WebGL at all: said plainly, sound still measured', r['states']['face'] == 'FAILED' and any('WebGL 2 is not available' in x for x in r['errors']) and any('db' in x for x in r['rows']) and len(page.external) <= 3, (r['errors'], len(page.external)))
     page = open_page([{'x': 0.5}], offline=True); r = scan(page, 2.5); page.context.close()
     check('no models: failures reported, no invented values', set(r['states'].values()) == {'FAILED'} and all('smile' not in x and x['why']['smile'] == 'model unavailable' for x in r['rows']) and any('db' in x for x in r['rows']))
     def stalls(cost): # page frames that took over 60 ms

@@ -3,9 +3,19 @@ export const VISION_RUNTIME = '0.10.21';
 const CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + VISION_RUNTIME, MODELS = 'https://storage.googleapis.com/mediapipe-models/';
 let face = null, pose = null, people = 0, stamp = 0, mesh = [], small = null;
 
+/**
+ * The models draw with WebGL 2, which old browsers, Lockdown Mode and workers before iOS 17 do not offer. Asking first
+ * saves downloading 20 MB only to find out.
+ */
+function needWebGL() {
+  const c = typeof document === 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas'), gl = c.getContext('webgl2');
+  if (!gl) throw Error('WebGL 2 is not available here, and the vision models need it'); gl.getExtension('WEBGL_lose_context')?.loseContext();
+}
+
 export async function init(count, blank, stage = () => {}) {
   const errors = {};
   if (!face || !pose) {
+    needWebGL();
     stage('vision library');
     const m = await import(CDN + '/vision_bundle.mjs'), files = await m.FilesetResolver.forVisionTasks(CDN + '/wasm');
     mesh = (m.FaceLandmarker.FACE_LANDMARKS_TESSELATION || []).map(l => [l.start, l.end]);

@@ -3,7 +3,7 @@
 // plumbing, not accuracy.
 import { body, face, matrix, shapes } from 'BASE/tests/engine/synthetic.mjs';
 const cfg = CONFIG, HAIR = [[110, 20, 20], [20, 95, 35], [25, 35, 130], [105, 20, 110], [110, 95, 15]], ROLL = [10, -10, 20, -20, 0], inPage = typeof window !== 'undefined';
-const spin = ms => { const e = performance.now() + (ms || 0); while (performance.now() < e); }; let calls = 0, g;
+const spin = ms => { const e = performance.now() + (ms || 0); while (performance.now() < e); }; let calls = 0, g, ghosted = false;
 function heads(image, least) {
   spin(0); const w = image.videoWidth || image.width, h = image.videoHeight || image.height;
   if (!g || g.canvas.width !== w || g.canvas.height !== h) g = (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h })).getContext('2d', { willReadFrequently: true });
@@ -30,7 +30,7 @@ export class FaceLandmarker {
   detect(image) {
     spin(cfg.faceMs); calls++; if (cfg.throwOnce && calls === 10) throw Error('mock transient error');
     const f = heads(image, 0.11).slice(0, this.max), n = () => (Math.random() - 0.5) * 0.02;
-    if (cfg.ghost && calls === 14 && f.length) f.push({ ...f[0], x: f[0].x + 165 * f[0].u });
+    if (cfg.ghost && calls >= 14 && !ghosted && f.length && (ghosted = true)) f.push({ ...f[0], x: f[0].x + 165 * f[0].u });
     return { faceLandmarks: f.map(q => face({ roll: ROLL[q.k], mouth: 0.2 + 3 * q.open, scale: 7.3 * q.u, w: q.w, h: q.h, cx: q.x / q.w, cy: q.y / q.h, noise: () => n() * q.u })), faceBlendshapes: f.map(q => ({ categories: shapes(q.open > 0.5 ? { mouthSmileLeft: 0.8, mouthSmileRight: 0.8, jawOpen: 0.5 } : {}) })), facialTransformationMatrixes: f.map(q => matrix(0, 0, ROLL[q.k])) };
   }
   close() {}
