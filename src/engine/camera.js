@@ -6,7 +6,7 @@
  * and blaming "no face". All times are scan times.
  */
 export class CameraWatch {
-  constructor({ limit = 1.5, patience = 2.5, attempts = 4 } = {}) { Object.assign(this, { limit, patience, attempts, last: 0, since: null, tries: 0, next: 0, lost: 0, freezes: 0 }); }
+  constructor({ limit = 1.5, patience = 2, attempts = 5 } = {}) { Object.assign(this, { limit, patience, attempts, last: 0, since: null, tries: 0, next: 0, lost: 0, freezes: 0 }); }
   get frozen() { return this.since !== null; }
   /** A picture arrived. Returns whether to use it: a single picture after a freeze can be the old one shown again. */
   frame(t) {

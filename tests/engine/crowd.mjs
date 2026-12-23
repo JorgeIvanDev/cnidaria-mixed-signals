@@ -2,6 +2,7 @@
 // person can be counted. Movement, missed detections, occlusion and noise are invented, not measured from real scans.
 import { rng } from './synthetic.mjs';
 export const W = 1280, H = 720;
+const SKIN = [0.28, -0.24, 0.1]; // of a bare arm, on the same scale as clothing colours
 
 export function crowd(seed, count, { seconds = 60, alike = 0.3, restless = 1, seated = 0 } = {}) {
   const r = rng(seed * 7919 + 13), gauss = s => s * (r() + r() + r() + r() - 2) * 1.732, colours = [];
@@ -25,8 +26,8 @@ export function crowd(seed, count, { seconds = 60, alike = 0.3, restless = 1, se
     const now = people.map(p => place(p, t)), out = [];
     now.forEach((a, i) => {
       const cover = now.some((b, j) => j !== i && b.size > a.size && Math.hypot(a.x - b.x, a.y - b.y) < 0.45 * b.size); if (cover || r() < miss) return;
-      // Clothing colours mix when a nearer body stands in front.
-      const front = now.findIndex((b, j) => j !== i && b.size > a.size && Math.abs(a.x - b.x) < 1.2 * b.size), look = people[i].look.map((v, k) => (front < 0 ? v : 0.4 * v + 0.6 * people[front].look[k]) + gauss(0.08));
+      // A nearer body hides the chest: its clothes when close, its bare arm out to 1.7 face widths from its centre.
+      const front = now.findIndex((b, j) => j !== i && b.size > a.size && Math.abs(a.x - b.x) < 1.7 * b.size), cover2 = front < 0 ? null : Math.abs(a.x - now[front].x) < 1.05 * now[front].size ? people[front].look : SKIN, look = people[i].look.map((v, k) => (cover2 ? 0.4 * v + 0.6 * cover2[k] : v) + gauss(0.08));
       out.push({ who: i, x: a.x + gauss(noise * a.size), y: a.y + gauss(noise * a.size), size: a.size * Math.exp(gauss(sizeNoise)), rough, look });
     });
     return out.sort(() => r() - 0.5);

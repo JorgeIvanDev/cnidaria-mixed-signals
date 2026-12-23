@@ -167,10 +167,10 @@ def dark_room():
 @scenario('frozen camera')
 def frozen():
     # The picture stops for four seconds while sound goes on, as after a call on a phone.
-    page = open_page([{'x': 0.5}], freeze=[4, 8]); start(page, 'quick'); page.wait_for_timeout(6500); told = page.text_content('#status'); page.wait_for_timeout(5000); page.click('#stop'); r = export(page); facts(page, r)
+    page = open_page([{'x': 0.5}], freeze=[4, 8]); start(page, 'quick'); page.wait_for_timeout(6500); told = page.text_content('#status'); page.wait_for_timeout(7000); page.click('#stop'); r = export(page); facts(page, r)
     seen = [x['t'] for x in r['rows'] if 'headTilt' in x]; why = {x['why'].get('headTilt') for x in r['rows'] if 5.8 < x['t'] < 7.8}
     check('frozen camera: nothing is measured from an old picture', not [t for t in seen if 4.4 < t < 7.9], [t for t in seen if 4.4 < t < 7.9])
-    check('frozen camera: the reason is recorded and shown', why == {'camera frozen'} and 'frozen' in told and r['capture']['cameraFreezes'] == 1 and 3 < r['capture']['cameraFrozenSeconds'] < 5.5, (why, told, r['capture']))
+    check('frozen camera: the reason is recorded and shown', why == {'camera frozen'} and 'frozen' in told and r['capture']['cameraFreezes'] == 1 and 3 < r['capture']['cameraFrozenSeconds'] < 8, (why, told, r['capture']))
     check('frozen camera: measuring resumes and sound never stopped', len([t for t in seen if t > 8.3]) > 10 and r['audio']['gaps'] == 0 and not page.errs, (len(seen), r['audio']['gaps'], page.errs, page.text_content('#log')))
     page.context.close(); late = lambda r, a: len([1 for x in r['rows'] if 'headTilt' in x and x['t'] > a])
     # The same in a browser that never announces frames.

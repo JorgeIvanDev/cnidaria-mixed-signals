@@ -109,10 +109,10 @@ export class Scan {
     if (valid) this.frames.faceValid++;
     this.row(at);
   }
-  /** Picture quality of a person's face. Judged about twice a second, held in between, unknown after two seconds. */
+  /** Picture quality of a person's face, judged about twice a second. Light changes slowly, so it is held while a face is lost. */
   judge(p, clarity, at) {
     if (finite(clarity)) { p.clarities.push(clarity); p.clarity = median(p.clarities.slice(at - p.judged > 2 ? -1 : -3)); p.judged = at; } // one odd picture changes nothing
-    else if (at - p.judged > 2) p.clarity = null;
+    else if (at - p.judged > 10) p.clarity = null;
     return p.clarity;
   }
   bodies({ poses, worlds, looks = [] }, at, t, width, height) {

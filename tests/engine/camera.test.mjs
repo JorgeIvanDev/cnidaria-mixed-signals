@@ -15,7 +15,7 @@ test('a steady camera, even at 5 pictures per second, is never called frozen', (
 
 test('a freeze is noticed, restarts are tried with pauses, and the lost time is counted', () => {
   const w = new CameraWatch(), r = play(w, t => t < 5 || t > 12, 20);
-  assert.deepEqual(r.tried.map(x => x[1]), [1, 2, 3]); assert.ok(r.tried[0][0] < 6.6 && r.tried[1][0] - r.tried[0][0] >= 2.5);
+  assert.deepEqual(r.tried.map(x => x[1]), [1, 2, 3]); assert.ok(r.tried[0][0] < 6.6 && r.tried[1][0] - r.tried[0][0] >= 2);
   assert.equal(w.freezes, 1); assert.ok(Math.abs(w.total(20) - 7) < 0.1, String(w.total(20))); assert.ok(!w.frozen);
 });
 
@@ -32,10 +32,10 @@ test('time taken by a phone call is not also counted as a freeze', () => {
 });
 
 test('a restart is not attempted at the moment pictures come back', () => {
-  const w = new CameraWatch(); play(w, t => t < 5, 8.98); w.frame(8.99); for (let t = 9; t < 9.9; t += 0.02) assert.equal(w.check(t), null); assert.ok(w.frozen); assert.ok(w.check(10.1) > 1);
+  const w = new CameraWatch(); play(w, t => t < 5, 8.98); w.frame(8.99); for (let t = 9; t < 9.9; t += 0.02) assert.equal(w.check(t), null); assert.ok(w.frozen); assert.ok(w.check(10.6) > 1);
 });
 
-test('after the last attempt the person can be told', () => { const w = new CameraWatch(), r = play(w, t => t < 2, 30); assert.equal(r.tried.length, 4); assert.ok(w.lostForGood); w.frame(30); w.frame(30.03); assert.ok(!w.lostForGood && !w.frozen); });
+test('after the last attempt the person can be told', () => { const w = new CameraWatch(), r = play(w, t => t < 2, 30); assert.equal(r.tried.length, 5); assert.ok(w.lostForGood); w.frame(30); w.frame(30.03); assert.ok(!w.lostForGood && !w.frozen); });
 
 test('pixel samples tell new pictures from repeated ones', () => {
   const a = new Uint8ClampedArray(64 * 36 * 4).fill(90), b = a.slice(); assert.equal(differs(a, b), false); b[5000] = 91; assert.equal(differs(a, b), true); assert.equal(differs(null, a), true);
