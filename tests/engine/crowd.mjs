@@ -4,8 +4,9 @@ import { rng } from './synthetic.mjs';
 export const W = 1280, H = 720;
 const SKIN = [0.28, -0.24, 0.1]; // of a bare arm, on the same scale as clothing colours
 
-export function crowd(seed, count, { seconds = 60, alike = 0.3, restless = 1, seated = 0 } = {}) {
-  const r = rng(seed * 7919 + 13), gauss = s => s * (r() + r() + r() + r() - 2) * 1.732, colours = [];
+export function crowd(seed, count, { seconds = 60, alike = 0.3, restless = 1, seated = 0, window = 0 } = {}) {
+  // `window` = how uneven the light is from left to right: 1 = one side twice as bright as the other, and a little bluer.
+  const r = rng(seed * 7919 + 13), side = r() < 0.5 ? -1 : 1, lit = x => { const u = window * side * (2 * x / W - 1); return [-0.06 * u, 0.1 * u, 0.175 * u]; }, gauss = s => s * (r() + r() + r() + r() - 2) * 1.732, colours = [];
   const people = Array.from({ length: count }, (_, i) => {
     // Some people wear nearly the same thing as someone else.
     colours[i] = i && r() < alike ? colours[Math.floor(r() * i)].map(v => v + gauss(0.04)) : [gauss(0.7), gauss(0.5), gauss(0.35)];
@@ -27,7 +28,7 @@ export function crowd(seed, count, { seconds = 60, alike = 0.3, restless = 1, se
     now.forEach((a, i) => {
       const cover = now.some((b, j) => j !== i && b.size > a.size && Math.hypot(a.x - b.x, a.y - b.y) < 0.45 * b.size); if (cover || r() < miss) return;
       // A nearer body hides the chest: its clothes when close, its bare arm out to 1.7 face widths from its centre.
-      const front = now.findIndex((b, j) => j !== i && b.size > a.size && Math.abs(a.x - b.x) < 1.7 * b.size), cover2 = front < 0 ? null : Math.abs(a.x - now[front].x) < 1.05 * now[front].size ? people[front].look : SKIN, look = people[i].look.map((v, k) => (cover2 ? 0.4 * v + 0.6 * cover2[k] : v) + gauss(0.08));
+      const front = now.findIndex((b, j) => j !== i && b.size > a.size && Math.abs(a.x - b.x) < 1.7 * b.size), cover2 = front < 0 ? null : Math.abs(a.x - now[front].x) < 1.05 * now[front].size ? people[front].look : SKIN, look = people[i].look.map((v, k) => (cover2 ? 0.4 * v + 0.6 * cover2[k] : v) + gauss(0.08) + lit(a.x)[k]);
       out.push({ who: i, x: a.x + gauss(noise * a.size), y: a.y + gauss(noise * a.size), size: a.size * Math.exp(gauss(sizeNoise)), rough, look });
     });
     return out.sort(() => r() - 0.5);
@@ -58,7 +59,7 @@ export function follow(Tracker, scene, count, { clothes = true } = {}) {
   return out;
 }
 /** Totals over many random scenes, as shares of all readings. */
-export function audit(Tracker, count, { scenes = 40, clothes = true, ...scene } = {}) {
-  const sum = { right: 0, wrong: 0, flagged: 0, withheld: 0, falseStops: 0 }; for (let seed = 1; seed <= scenes; seed++) { const s = follow(Tracker, crowd(seed, count, scene), count, { clothes }); for (const k in sum) sum[k] += s[k]; }
+export function audit(Tracker, count, { scenes = 40, first = 1, clothes = true, ...scene } = {}) {
+  const sum = { right: 0, wrong: 0, flagged: 0, withheld: 0, falseStops: 0 }; for (let seed = first; seed < first + scenes; seed++) { const s = follow(Tracker, crowd(seed, count, scene), count, { clothes }); for (const k in sum) sum[k] += s[k]; }
   const n = sum.right + sum.wrong + sum.flagged + sum.withheld; return { right: sum.right / n, wrong: sum.wrong / n, flagged: sum.flagged / n, withheld: sum.withheld / n, falseStops: sum.falseStops };
 }

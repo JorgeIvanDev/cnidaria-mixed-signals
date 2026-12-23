@@ -58,7 +58,10 @@ test('a head missed for one frame does not raise lasting doubt between close nei
 test('a rough body box keeps a slot alive without replacing a precise face box', () => { const tr = new PeopleTracker(1); tr.observe([at(600, 200, 80)], 0); tr.observe([{ ...at(610, 205, 130), rough: true }], 0.2); assert.equal(tr.slots[0].size, 80); assert.equal(tr.slots[0].t, 0.2); });
 
 test('audit: restless simulated groups never mix people up unnoticed or get stopped by mistake', () => {
-  for (const [n, most, least] of [[2, 0.005, 0.65], [3, 0.005, 0.35], [4, 0.005, 0.15]]) { const a = audit(PeopleTracker, n); assert.ok(a.wrong <= most, `${n} people: ${(100 * a.wrong).toFixed(2)}% silently wrong`); assert.equal(a.falseStops, 0); assert.ok(a.right >= least, `${n} people: only ${(100 * a.right).toFixed(0)}% usable`); }
+  for (const [n, most, least] of [[2, 0.002, 0.65], [3, 0.002, 0.27], [4, 0.002, 0.1]]) { const a = audit(PeopleTracker, n); assert.ok(a.wrong <= most, `${n} people: ${(100 * a.wrong).toFixed(2)}% silently wrong`); assert.equal(a.falseStops, 0); assert.ok(a.right >= least, `${n} people: only ${(100 * a.right).toFixed(0)}% usable`); }
+});
+test('audit: a window on one side does not make similar clothes look like proof', () => { // earlier rules mixed up 4-10% of readings here, unnoticed
+  for (const [n, alike] of [[2, 0.3], [2, 1], [3, 1]]) { const a = audit(PeopleTracker, n, { window: 2, alike, scenes: 30 }); assert.ok(a.wrong <= 0.002, `${n} people, alike ${alike}: ${(100 * a.wrong).toFixed(2)}% silently wrong`); assert.equal(a.falseStops, 0); }
 });
 test('audit: people sitting side by side are measured almost all the time', () => { for (const n of [2, 4]) { const a = audit(PeopleTracker, n, { seated: 1.2, scenes: 20 }); assert.equal(a.wrong, 0); assert.ok(a.right > 0.95, `${n}: ${a.right}`); assert.equal(a.falseStops, 0); } });
 

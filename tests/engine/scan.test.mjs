@@ -31,6 +31,12 @@ test('hidden meetings: different clothes keep everything, same clothes are set a
     assert.ok(all.every(o => !o.wrong), JSON.stringify(all)); if (look === BLUE) assert.ok(all.every(o => !o.unsure && o.right > 200), JSON.stringify(all)); else { assert.ok(all.every(o => o.unsure > 50)); assert.ok(scan.people.every(p => scan.trusted(p).every(r => r.t < 13.5))); assert.match(reportText(scan, { chosen: 0.02 }), /could be someone else/); }
   }
 });
+test('same clothes and light from one side: trading places behind each other is never reported as certain', () => {
+  for (const window of [2, -2]) for (const end of [[350, 950], [950, 350]]) for (let seed = 1; seed <= 4; seed++) {
+    const { scan } = simulate([{ x: via([0, 950], [8, 640, 2], [13, end[0], 2]), size: 110, look: BLUE }, { x: via([0, 350], [8, 640, 2], [13, end[1], 2]), size: 90, look: BLUE }], { sound: false, seed, window, seconds: 24 }), all = owners(scan);
+    assert.ok(all.every(o => !o.wrong), JSON.stringify([window, end, seed, all])); assert.ok(all.every(o => o.unsure > 40), JSON.stringify(all));
+  }
+});
 test('strangers: discarded at once, and the scan ends', () => {
   for (const [people, agreed, why] of [[[{ x: 700, size: 130 }, { x: 300, size: 110, from: 8 }], 1, /second person/], [[{ x: 900, size: 100 }, { x: 500, size: 100 }, { x: 200, size: 100, from: 8 }], 2, /More people/]]) { const { scan, ended } = simulate(people, { agreed, sound: false }); assert.match(scan.ended, why); assert.ok(ended > 8 && ended < 9.5, ended); assert.ok(owners(scan).every(o => !o.wrong)); }
 });

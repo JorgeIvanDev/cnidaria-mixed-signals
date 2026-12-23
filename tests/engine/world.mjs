@@ -9,7 +9,7 @@ export const talking = t => t > 5.5 && Math.sin(t * 7.3) + Math.sin(t * 4.1 + 1)
 const at = (v, t) => typeof v === 'function' ? v(t) : v;
 
 /** people: [{ x, y, size, look, talks, laughs, from, until }]; x, y, size may be functions of time (pixels). */
-export function simulate(people, { seconds = 30, agreed = people.length, W = 1280, H = 720, faceMs = 8, poseMs = 20, fps = 30, background = true, bodies = true, sound = true, seed = 1, fail = () => false, clarity = null } = {}) {
+export function simulate(people, { seconds = 30, agreed = people.length, W = 1280, H = 720, faceMs = 8, poseMs = 20, fps = 30, background = true, bodies = true, sound = true, seed = 1, fail = () => false, clarity = null, window = 0 } = {}) {
   const r = rng(seed), log = [], events = [], jitter = s => s * (r() + r() + r() - 1.5) * 1.15;
   const scan = new Scan({ people: agreed, seconds, background, log: x => log.push(x), emit: (name, detail) => events.push([name, detail]), classify: x => {
     // Speech is a 200 Hz tone and laughter a 600 Hz tone in this world; the stub listens to what it is given.
@@ -18,7 +18,7 @@ export function simulate(people, { seconds = 30, agreed = people.length, W = 128
   } });
   const now = t => people.map((p, i) => ({ i, p, x: at(p.x, t), y: at(p.y ?? 200, t), size: at(p.size ?? 100, t), here: t >= (p.from ?? 0) && t < (p.until ?? 1e9), mouth: p.laughs && t > 16 && t < 23 ? 2 : p.talks && talking(t) ? 1.6 : 0.3 })).filter(q => q.here);
   const shown = (all, q) => !all.some(o => o !== q && o.size > q.size && Math.hypot(o.x - q.x, o.y - q.y) < 0.45 * o.size) && r() > 0.02;
-  const looks = (all, q) => { const front = all.find(o => o !== q && o.size > q.size && Math.abs(o.x - q.x) < 1.2 * o.size), v = q.p.look || [0, 0, 0]; return v.map((c, k) => (front ? 0.4 * c + 0.6 * (front.p.look || [0, 0, 0])[k] : c) + jitter(0.06)); };
+  const looks = (all, q) => { const front = all.find(o => o !== q && o.size > q.size && Math.abs(o.x - q.x) < 1.2 * o.size), v = q.p.look || [0, 0, 0], u = window * (2 * q.x / W - 1), lit = [-0.06 * u, 0.1 * u, 0.175 * u]; return v.map((c, k) => (front ? 0.4 * c + 0.6 * (front.p.look || [0, 0, 0])[k] : c) + lit[k] + jitter(0.06)); }; // `window`: light from one side
   let judged = -9;
   const answer = job => {
     const all = now(job.at);

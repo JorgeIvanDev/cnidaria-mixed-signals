@@ -15,12 +15,16 @@ const SPEED = 5, SURGE = 8; // fastest head movement considered possible (face s
 const MARGIN = 0.6; // explanations this close in cost cannot be told apart
 const UNKNOWN = 0.6, EXTRA = 1.2; // cost of calling a head a newcomer, or an extra person when all places are known
 const HIDDEN = 0.55, TOUCH = 0.35; // heads closer than this partly cover each other; closer than this, one hides the other
-const CLEAR = 1.25; // far enough apart that one body's shoulders do not cover the other's chest
-const SAME = 0.4, OTHER = 0.55, DISTINCT = 0.4; // clothing colour distances: same person, someone else, tellable apart
+const CLEAR = 1.25; // far enough apart to tell places from each other
+const ROOM = 1.6; // far enough apart that a neighbour's shoulder or bare arm does not cover the chest
+const BRIEF = 0.8; // seconds for which "they kept moving that way" is good evidence
+const SAME = 0.4, OTHER = 0.55, DISTINCT = 0.4, APART = 0.45; // clothing colour distances: same person, someone else, needed advantage over other explanations, clothes that differ at all
+const SHADE = 0.35; // brightness that a window on one side can add or take away (four times as bright, on this scale)
 const PATIENCE = 2.5, LOOKS = 3; // seconds before saying so, and views needed
 
 const gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) / Math.max(a.size, b.size);
-const lookGap = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]));
+/** Difference in clothing: two hue values, and brightness beyond what uneven light explains. */
+const lookGap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], Math.max(0, Math.abs(a[2] - b[2]) - SHADE));
 const typical = looks => looks[0].map((_, k) => median(looks.map(l => l[k])));
 /** Number of heads that are really separate; detectors sometimes report one person twice. */
 export const distinct = boxes => boxes.filter((b, i) => !boxes.slice(0, i).some(a => gap(a, b) < 0.5)).length;
@@ -80,8 +84,8 @@ export class PeopleTracker {
   observe(boxes, t, { sees = () => 1, fill = true } = {}) {
     const all = this.indices(), [best, ...others] = this.explain(boxes, t, sees), out = all.map(i => ({ index: best.map.get(i) ?? -1, first: false }));
     for (const p of others) { if (p.cost >= best.cost + MARGIN) break; const differ = all.filter(i => p.map.get(i) !== best.map.get(i)); if (differ.length) this.tie(differ, t); }
-    // Someone reappearing next to others could be any of them.
-    for (const [i, f] of best.map) if (!this.live(i, t)) this.tie([i, ...all.filter(j => j !== i && this.live(j, t) && gap(this.slots[j], boxes[f]) < 1.5)], t);
+    // Someone reappearing could be anyone close by, or anyone else who is out of view.
+    for (const [i, f] of best.map) if (!this.live(i, t)) this.tie([i, ...all.filter(j => j !== i && this.slots[j] && (this.live(j, t) ? gap(this.slots[j], boxes[f]) < 1.5 : !best.map.has(j)))], t);
     const left = boxes.map((b, f) => ({ b, f })).filter(x => ![...best.map.values()].includes(x.f)).sort((p, q) => q.b.x - p.b.x); // left-most in the mirrored preview first
     // People accounted for: heads in view, plus anyone seen elsewhere a moment ago who cannot be one of them.
     const elsewhere = all.filter(i => out[i].index < 0 && this.fresh(i, t) && !left.some(x => this.strain(i, { ...x.b, size: this.slots[i].size }, t) < Infinity)).length;
@@ -104,7 +108,7 @@ export class PeopleTracker {
 
   /** Clothing colour of slot i, from a view of the body. Ignored while anyone stands close enough to cover it. */
   see(i, look, t) {
-    if (!look || this.indices().some(j => j !== i && this.live(j, t) && gap(this.slots[i], this.slots[j]) < CLEAR)) return;
+    if (!look || this.indices().some(j => j !== i && this.live(j, t) && gap(this.slots[i], this.slots[j]) < ROOM)) return;
     const knot = this.knots.find(k => k.members.has(i));
     if (knot) { const list = knot.now.get(i) || []; list.push(look); knot.now.set(i, list); return; }
     this.looks[i].push(look); if (this.looks[i].length > 15) this.looks[i].shift();
@@ -143,7 +147,7 @@ export class PeopleTracker {
   }
   /** After a brief doubt, once everyone is seen in one picture again: could they have traded places? The map, if not. */
   follow(k, here, t) {
-    if (k.members.size < 2 || here.length < k.members.size || t <= k.since || here.some(i => this.slots[i].t !== t) || here.some(i => here.some(j => i < j && gap(this.slots[i], this.slots[j]) < TOUCH))) return null;
+    if (k.members.size < 2 || here.length < k.members.size || t <= k.since || here.some(i => this.slots[i].t !== t || t - k.before.get(i).t > BRIEF) || here.some(i => here.some(j => i < j && gap(this.slots[i], this.slots[j]) < TOUCH))) return null;
     const { best, lead } = match(here, [...k.members], (place, person) => strain(k.before.get(person), this.slots[place], t));
     return lead > MARGIN && best.cost < here.length ? best.map : null;
   }
@@ -155,8 +159,11 @@ export class PeopleTracker {
     // Alone, only a clear mismatch matters: it means someone else may have taken the place.
     if (one) return fit(here[0], here[0]) < OTHER ? new Map([[here[0], here[0]]]) : sure;
     const { best, plans } = match(here, [...k.members], fit), rivals = plans.filter(p => p.cost < best.cost + DISTINCT);
-    // A place is certain when the match is good and every plan that fits nearly as well agrees about it.
-    for (const [place, person] of best.map) if (fit(place, person) < SAME && rivals.every(p => p.map.get(place) === person)) sure.set(place, person);
+    // A place is certain when the match is good, every plan that fits nearly as well agrees about it, and the others wear
+    // something clearly different to begin with. Without that last test the light in the room decides: people in similar
+    // clothes who trade places look as if they had not, because the bright side stays bright.
+    const apart = (p, q) => lookGap(was.get(p), was.get(q)) > APART;
+    for (const [place, person] of best.map) if (fit(place, person) < SAME && rivals.every(p => p.map.get(place) === person) && [...k.members].every(q => q === person || apart(q, person))) sure.set(place, person);
     return sure;
   }
   /** Every visible place is certain: give each person their own slot back. Those not in view keep the places left over. */
