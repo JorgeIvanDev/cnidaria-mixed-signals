@@ -20,7 +20,7 @@ V0.8 changes how the engine works, not how it looks. This file lists what was wr
 | # | Weakness | How it was shown | Now |
 |---|---|---|---|
 | 1 | V0.7: group scans found no faces when people stood back. The face model shrinks the whole picture, so faces of 100 px and less in a 1280×720 frame are lost | Actual model: four standing people, 4 bodies, 0 faces | Each face gets its own crop, aimed with the body. Found down to 37 px in full scans, 18 px in single pictures |
-| 2 | V0.7: people were mixed up without any warning when they moved past each other | Simulation: 12, 31 and 42% of readings for 2, 3 and 4 restless people | Every way to explain the picture is weighed. In doubt, readings are withheld or marked `unsure` and left out of summaries |
+| 2 | V0.7: people were mixed up without any warning when they moved past each other | Simulation: 16, 31 and 46% of readings went to the wrong person with 2, 3 and 4 people walking about, on the same scenes as the V0.8 figures below | Every way to explain the picture is weighed. In doubt, readings are withheld or marked `unsure` and left out of summaries |
 | 3 | Draft: two people in the same shirts swapped places, and the engine called its wrong answer settled | Actual models on macOS: 20 wrong readings each. Simulation found two causes, light from one side and a neighbour's bare arm covering the chest: up to 9.6% silently wrong. A later macOS recording did show an arm read as clothes | 0.16% or less on fresh simulated scenes. Brightness counts only beyond what a window explains, clothes must differ clearly, and covered chests are not sampled |
 | 4 | V0.7: the head matrix assumes a face in the middle of the picture | Actual model: a frontal face near the edge read as turned 9° | Angles come from the face points, relative to the line to the lens: 0.3° |
 | 5 | V0.7: sound and picture had separate clocks | Read, then measured | Rows carry the time the picture was taken, and sound is read for that same moment. What is left between mouth and sound is measured in every scan with speech and reported, not corrected (table below) |
@@ -59,7 +59,7 @@ The speech is people reading aloud. Lively conversation is harder, so expect som
 | Walking around and past each other | 71 / 33 / 14% | 49 / 17 / 10% |
 | The same, all dressed alike | 43 / 17 / 12% | 20 / 11 / 9% |
 
-Readings given to the wrong person without a warning: 0.16% or less at normal speed, 0.23% or less on a slow phone. No scan was stopped by mistake.
+Readings given to the wrong person without a warning: 0 / 0.16 / 0.03% for 2 / 3 / 4 people walking about (V0.7 on the same scenes: 16 / 31 / 46%), none while sitting. On a slow phone 0.23% or less. No scan was stopped by mistake.
 
 Sit side by side with a little space and group scans work well. Walking about costs readings, on purpose: a missing value is better than someone else's.
 
