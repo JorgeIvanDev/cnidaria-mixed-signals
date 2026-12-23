@@ -5,7 +5,7 @@ import { CALIBRATION_SECONDS, Scan } from './engine/scan.js';
 import { exportData, reportText } from './engine/report.js';
 import { compare, DEFAULT_THRESHOLD, detectEvents, isHit, phaseAt } from './engine/laughter.js';
 import { MAX_PEOPLE } from './engine/people.js';
-import { CameraWatch } from './engine/camera.js';
+import { CameraWatch, differs } from './engine/camera.js';
 import { frameTime } from './engine/sync.js';
 import { readScores } from './engine/audio.js';
 import { LandmarkSmoother, finite } from './engine/math.js';
@@ -21,6 +21,7 @@ const COLOURS = ['#8affad', '#ffb86b', '#d7a0ff', '#78e2e2'];
 const $ = id => document.getElementById(id);
 const video = $('v'), overlay = $('overlay'), ctx = overlay.getContext('2d'), plot = $('plot'), g = plot.getContext('2d');
 const emit = (name, detail) => document.dispatchEvent(new CustomEvent('ms:' + name, { detail }));
+const wait = ms => new Promise(r => setTimeout(r, ms));
 const withTimeout = (promise, ms, message) => { let id; return Promise.race([promise, new Promise((_, no) => { id = setTimeout(() => no(Error(message)), ms); })]).finally(() => clearTimeout(id)); };
 const make = (tag, text, props = {}) => Object.assign(document.createElement(tag), { textContent: text }, props);
 
@@ -33,7 +34,7 @@ const models = { audio: null, vision: new Vision(), mesh: [] };
 let loadingAudio = null, loadingVision = Promise.resolve();
 const states = { face: 'OFF', pose: 'OFF', audio: 'OFF' };
 /** Browser resources and page-only bookkeeping of the current scan. */
-const newLive = () => ({ stream: null, ac: null, nodes: [], startedAt: 0, frameReady: false, frameAt: 0, clock: null, videoTime: -1, lastUi: -1, raf: 0, vfc: 0, wake: null, loading: 'models', smoothers: [], hinted: null, muted: { audio: false, video: false }, watch: new CameraWatch() });
+const newLive = () => ({ stream: null, ac: null, nodes: [], startedAt: 0, frameReady: false, frameAt: 0, clock: null, sample: null, sampledAt: -1, changes: 0, silent: !video.requestVideoFrameCallback, lastUi: -1, raf: 0, vfc: 0, wake: null, loading: 'models', smoothers: [], hinted: null, muted: { audio: false, video: false }, watch: new CameraWatch() });
 const newScan = extra => new Scan({ people: count, seconds: mode, emit, log, ...extra });
 
 const threshold = () => Number($('threshold').value);
@@ -162,6 +163,7 @@ async function start() {
     try { await Promise.race([loadModels(id), new Promise(r => { timer = setTimeout(r, MODEL_WAIT); })]); } finally { clearTimeout(timer); clearInterval(ticker); }
     if (id !== token) return;
     settings.loadSeconds = Math.round((performance.now() - began) / 100) / 10;
+    await steady(me, id); if (id !== token) return;
     for (const k of ['audio', 'face', 'pose']) if (states[k] === 'LOADING') log(k + ' model is still loading; it will join the scan when ready');
     pending = false; active = true; me.startedAt = performance.now(); $('hud').textContent = 'LIVE / LOCAL'; status('Scan active.');
     controls(); watchFrames(id); keepAwake(id); me.raf = requestAnimationFrame(tick);
@@ -173,10 +175,30 @@ async function preview(stream) {
   let refused = null; const showing = () => video.readyState >= 2 && video.videoWidth > 0 && !video.paused;
   for (const until = performance.now() + 8000; performance.now() < until;) {
     await video.play().catch(e => { refused = e; });
-    for (let i = 0; i < 10 && !showing(); i++) await new Promise(r => setTimeout(r, 50));
+    for (let i = 0; i < 10 && !showing(); i++) await wait(50);
     if (showing()) return;
   }
   throw Error('Camera preview did not start' + (refused ? ': ' + refused.message : ''));
+}
+/** Makes sure pictures keep coming before the clock starts: a camera that froze after its first one would spoil the baseline. */
+async function steady(me, id) {
+  for (let i = 0; i < 4 && id === token; i++) {
+    if (i) { log('The camera froze before the scan; reconnecting'); video.srcObject = null; connect(me.stream); await video.play().catch(() => {}); }
+    if (await flowing(me, id)) return;
+  }
+}
+async function flowing(me, id) {
+  let seen = 0, changes = 0, request = 0; const next = () => { seen++; request = video.requestVideoFrameCallback(next); };
+  if (video.requestVideoFrameCallback) request = video.requestVideoFrameCallback(next);
+  for (const until = performance.now() + 2500; performance.now() < until && id === token && seen < 3 && changes < 8;) { await wait(100); if (id === token && newPixels(me)) changes++; }
+  if (request) video.cancelVideoFrameCallback(request);
+  if (seen >= 3) return true; me.silent = seen === 0 && changes > 2; return me.silent;
+}
+const peek = make('canvas', '', { width: 64, height: 36 }).getContext('2d', { willReadFrequently: true }); peek.imageSmoothingEnabled = false; // raw pixels, not averages
+/** Compares a grid of raw pixels with the previous call. */
+function newPixels(me) {
+  if (video.readyState < 2 || !video.videoWidth) return false;
+  peek.drawImage(video, 0, 0, 64, 36); const now = peek.getImageData(0, 0, 64, 36).data, old = me.sample; me.sample = now; return !!old && differs(old, now);
 }
 /** Pictures only: a microphone track on the video element can stall the picture or change the phone's audio route. */
 function connect(stream) { video.srcObject = new MediaStream(stream.getVideoTracks()); }
@@ -213,16 +235,21 @@ function watchFrames(id) {
   live.vfc = video.requestVideoFrameCallback(next);
 }
 function arrived(at, clock) { live.frameAt = at; live.clock = clock; scan.frames.camera++; live.frameReady = live.watch.frame(time()); }
-/** The picture froze: ask the video to play again, then connect it afresh. */
-function revive(remedy) {
-  log(`No new camera picture for ${(time() - live.watch.last).toFixed(1)} s (${video.paused ? 'paused' : 'playing'}, state ${video.readyState}, clock ${video.currentTime.toFixed(1)}); trying to ${remedy === 'play' ? 'resume' : 'reconnect'}`);
-  if (remedy === 'reconnect') { video.srcObject = null; connect(live.stream); }
+/** The picture froze: play the video again if it was paused, otherwise connect it afresh. */
+function revive(attempt) {
+  const paused = video.paused; log(`No new camera picture for ${(time() - live.watch.last).toFixed(1)} s (${paused ? 'paused' : 'playing'}, state ${video.readyState}); ${paused && attempt === 1 ? 'resuming' : 'reconnecting'}`);
+  if (!paused || attempt > 1) { video.srcObject = null; connect(live.stream); }
   video.play().catch(() => {}); watchFrames(token);
 }
-function newFrame() {
-  if (video.readyState < 2 || scan.interrupted.video) return false;
-  if (!video.requestVideoFrameCallback && video.currentTime !== live.videoTime) { live.videoTime = video.currentTime; arrived(performance.now(), 'callback'); }
-  return live.frameReady;
+/** Whether there is a picture that has not been looked at. */
+function newFrame(t) {
+  if (live.silent) { if (!live.frameReady && newPixels(live)) arrived(0, 'callback'); live.frameAt = performance.now(); } // the picture read now is at least this new
+  // Frozen, or did only the announcements stop? If the pixels keep changing, compare pixels from now on.
+  else if (live.watch.frozen && t - live.sampledAt > 0.3) {
+    if (live.sampledAt < live.watch.since) live.sample = null; live.sampledAt = t; live.changes = newPixels(live) ? live.changes + 1 : 0;
+    if (live.changes >= 3) { live.silent = true; log('The browser stopped announcing camera frames; comparing pictures instead'); }
+  }
+  return live.frameReady && !scan.interrupted.video;
 }
 async function keepAwake(id) {
   try { const w = await navigator.wakeLock?.request('screen'); if (id !== token) w?.release(); else live.wake = w; } catch { /* optional */ }
@@ -238,7 +265,7 @@ function tick() {
   $('cue').textContent = scan.seconds === 30 ? CUES[phaseAt(t)] : t < CALIBRATION_SECONDS ? CUES.quiet : 'Self-scan active';
   if (live.muted.video) live.watch.hold(t); const remedy = live.watch.check(t); if (remedy) revive(remedy);
   scan.interrupted.video = live.muted.video ? 'camera interrupted' : live.watch.frozen ? 'camera frozen' : null; scan.interrupted.audio = live.muted.audio || live.ac?.state !== 'running';
-  if (!models.vision.busy && newFrame()) look(token).catch(e => { if (active) fail('Vision', e); });
+  if (!models.vision.busy && newFrame(t)) look(token).catch(e => { if (active) fail('Vision', e); });
   scan.tick(t);
   if (t - live.lastUi >= 0.5) { live.lastUi = t; showMetrics(t); render(); paint(); }
   live.raf = requestAnimationFrame(tick);
@@ -272,7 +299,7 @@ function showMetrics(t) {
   $('count').textContent = `${scan.rows.length} samples · ${scan.windows.length} audio windows${scan.sound?.pipeline.gaps ? ` · ${scan.sound.pipeline.gaps} audio gaps` : ''}`;
   calChip.textContent = 'BASELINE: ' + (scan.solo ? first.calibrator.result ? first.calibrator.counts().ready + ' READY' : 'MEASURING' : `${set}/${scan.people.length} PEOPLE`);
   const w = scan.windows[scan.windows.length - 1]; if (w) { $('score').textContent = w.score === null ? '—' : w.score.toFixed(3); $('top').textContent = w.top; }
-  const hint = scan.hint(t); if (hint !== live.hinted) { live.hinted = hint; status(hint || 'Scan active.'); }
+  const hint = live.watch.lostForGood ? 'The camera stopped sending pictures. Sound is still measured. To get the picture back, tap Stop, then Start.' : scan.hint(t); if (hint !== live.hinted) { live.hinted = hint; status(hint || 'Scan active.'); }
 }
 
 const point = p => [(1 - p.x) * overlay.width, p.y * overlay.height]; // the preview is mirrored

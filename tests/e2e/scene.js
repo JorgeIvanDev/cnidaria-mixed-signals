@@ -15,8 +15,10 @@ function darken(g, x, y, size) {
 }
 const fake = async want => {
   window.__asked = want; const W = cfg.w || 1280, H = cfg.h || 720, c = Object.assign(document.createElement('canvas'), { width: W, height: H }), g = c.getContext('2d', { willReadFrequently: !!cfg.dark });
-  const paint = () => { const t = clock(); if (cfg.freeze && t >= cfg.freeze[0] && t < cfg.freeze[1]) return; scene(g, W, H); cfg.people.forEach((p, i) => { if (t < (p.from || 0) || t >= (p.until ?? 1e9)) return; const laugh = p.laughs && t > 16 && t < 24, h = p.h || 460; drawPerson(g, { x: place(p, t) * W, y: (p.y ?? 0.2) * H, h, hair: HAIR[i], roll: ROLL[i], shirt: p.shirt, mouth: laugh ? 0.9 : p.talks && speaking(t) ? 0.7 : p.mouth ?? 0.05, lid: 1 }); if (cfg.dark && t >= cfg.dark) darken(g, place(p, t) * W, (p.y ?? 0.2) * H, 0.5 * h); }); };
-  paint(); clearInterval(still); still = setInterval(paint, 33);
+  const paint = () => { const t = clock(); scene(g, W, H); cfg.people.forEach((p, i) => { if (t < (p.from || 0) || t >= (p.until ?? 1e9)) return; const laugh = p.laughs && t > 16 && t < 24, h = p.h || 460; drawPerson(g, { x: place(p, t) * W, y: (p.y ?? 0.2) * H, h, hair: HAIR[i], roll: ROLL[i], shirt: p.shirt, mouth: laugh ? 0.9 : p.talks && speaking(t) ? 0.7 : p.mouth ?? 0.05, lid: 1 }); if (cfg.dark && t >= cfg.dark) darken(g, place(p, t) * W, (p.y ?? 0.2) * H, 0.5 * h); }); };
+  // A flickering corner stands in for sensor noise: every new picture of a real camera differs a little.
+  const draw = () => { const t = clock(); if (cfg.freeze && t >= cfg.freeze[0] && t < cfg.freeze[1]) return; paint(); g.fillStyle = `hsl(${Math.random() * 360} 20% ${30 + Math.random() * 40}%)`; g.fillRect(0, 0, 44, 44); };
+  draw(); clearInterval(still); still = setInterval(draw, 33);
   const stream = c.captureStream(30), A = new (window.AudioContext || window.webkitAudioContext)(), out = A.createMediaStreamDestination(); await A.resume().catch(() => {});
   const hiss = A.createBufferSource(), hb = A.createBuffer(1, A.sampleRate * 2, A.sampleRate), d = hb.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() - 0.5) * 0.004; hiss.buffer = hb; hiss.loop = true; hiss.connect(out); hiss.start();
   // One continuous voice, opened and closed with the drawn mouth.

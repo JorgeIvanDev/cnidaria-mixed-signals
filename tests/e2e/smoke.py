@@ -127,6 +127,7 @@ def crossing():
     page.context.close()
     # Same shirts, one hidden behind the other for three seconds: position and clothing cannot tell them apart.
     page = open_page([{'x': 0.7, 'path': [[6, 8, 0.5], [11, 13, 0.3]]}, {'x': 0.3, 'path': [[6, 8, 0.5], [11, 13, 0.7]]}]); r = scan(page, 19, people=2); o = owners(r); facts(page, r)
+    print('      readings per half second, 7-14 s:', [[sum(1 for x in rows if 'headTilt' in x and h <= 2 * x['t'] < h + 1) for h in range(14, 28)] for rows in (r['rows'], [q for x in r['rows'] for q in x['people']])], flush=True)
     check('hidden meeting in the same clothes: never a silent mix-up', all(p['wrong'] == 0 for p in o) and any(p['unsure'] > 5 for p in o), (o, [p['doubts'] for p in r['people']]))
 
 @scenario('strangers')
@@ -147,6 +148,7 @@ def portrait():
     page = open_page([{'x': 0.5, 'y': 0.3, 'h': 700}], size=(720, 1280)); r = scan(page, 7 if REAL else 4); m = metric(r['people'][0], 'headTilt'); facts(page, r)
     check('portrait camera works', m['n'] > 10 and close_to(m['median'], 10, 4), (m['n'], m['median']))
 
+NO_FRAME_CALLBACKS = 'delete HTMLVideoElement.prototype.requestVideoFrameCallback'
 @scenario('dark room', 'real')
 def dark_room():
     # One person with a 67 px face and a slightly open mouth; after 7 seconds the light drops to a third.
@@ -165,6 +167,13 @@ def frozen():
     check('frozen camera: nothing is measured from an old picture', not [t for t in seen if 4.4 < t < 7.9], [t for t in seen if 4.4 < t < 7.9])
     check('frozen camera: the reason is recorded and shown', why == {'camera frozen'} and 'frozen' in told and r['capture']['cameraFreezes'] == 1 and 3 < r['capture']['cameraFrozenSeconds'] < 5.5, (why, told, r['capture']))
     check('frozen camera: measuring resumes and sound never stopped', len([t for t in seen if t > 8.3]) > 10 and r['audio']['gaps'] == 0 and not page.errs, (len(seen), r['audio']['gaps'], page.errs, page.text_content('#log')))
+    page.context.close(); late = lambda r, a: len([1 for x in r['rows'] if 'headTilt' in x and x['t'] > a])
+    # The same in a browser that never announces frames.
+    page = open_page([{'x': 0.5}], freeze=[4, 8], init=NO_FRAME_CALLBACKS); r = scan(page, 11); facts(page, r); why = {x['why'].get('headTilt') for x in r['rows'] if 5.8 < x['t'] < 7.8}
+    check('frozen camera, no frame callbacks: noticed, then resumed', why == {'camera frozen'} and late(r, 8.3) > 8 and r['capture']['cameraFreezes'] == 1, (why, late(r, 8.3), r['capture'])); page.context.close()
+    # Pictures keep coming but the browser stops announcing them.
+    page = open_page([{'x': 0.5}], init='const f=HTMLVideoElement.prototype.requestVideoFrameCallback;if(f)HTMLVideoElement.prototype.requestVideoFrameCallback=function(g){return f.call(this,(a,b)=>{if(!(window.__t0&&performance.now()-window.__t0>3000))g(a,b)})}'); r = scan(page, 10); facts(page, r)
+    check('frame callbacks fall silent: measuring goes on by comparing pictures', late(r, 6.5) > 15, (late(r, 6.5), page.text_content('#log')))
 
 @scenario('fallbacks')
 def fallbacks():
