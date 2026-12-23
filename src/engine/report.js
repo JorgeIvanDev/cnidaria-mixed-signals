@@ -21,6 +21,7 @@ export function reportText(scan, { chosen, settings = {}, marks = [], soundReady
     `Valid face frames: ${scan.frames.faceValid}/${scan.frames.face} · body ${scan.frames.poseValid}/${scan.frames.pose}`,
     `Room noise ${scan.noise ? 'removed before scoring laughter' : 'not learned'} · picture-to-result delay ${delay === null ? '—' : Math.round(1000 * delay) + ' ms'}`,
     ...scan.people.map((p, i) => { const l = scan.lag(p); return l ? `Mouth-to-sound offset${group ? ' P' + (i + 1) : ''}: ${Math.round(l.seconds * 1000)} ms (match ${l.strength.toFixed(2)})` : null; }).filter(Boolean),
+    ...(settings.cameraFreezes ? [`Camera picture froze ${settings.cameraFreezes === 1 ? 'once' : settings.cameraFreezes + ' times'}, ${settings.cameraFrozenSeconds} s in total`] : []),
     `Frames withheld (${group ? 'more people than agreed' : 'possible second person'}): ${scan.guard.total}`,
     'Self-marked laughs: ' + marks.length, '',
     'Candidate laughter events (not confirmed): ' + e.length,

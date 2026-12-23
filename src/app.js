@@ -5,6 +5,7 @@ import { CALIBRATION_SECONDS, Scan } from './engine/scan.js';
 import { exportData, reportText } from './engine/report.js';
 import { compare, DEFAULT_THRESHOLD, detectEvents, isHit, phaseAt } from './engine/laughter.js';
 import { MAX_PEOPLE } from './engine/people.js';
+import { CameraWatch } from './engine/camera.js';
 import { frameTime } from './engine/sync.js';
 import { readScores } from './engine/audio.js';
 import { LandmarkSmoother, finite } from './engine/math.js';
@@ -32,7 +33,7 @@ const models = { audio: null, vision: new Vision(), mesh: [] };
 let loadingAudio = null, loadingVision = Promise.resolve();
 const states = { face: 'OFF', pose: 'OFF', audio: 'OFF' };
 /** Browser resources and page-only bookkeeping of the current scan. */
-const newLive = () => ({ stream: null, ac: null, nodes: [], startedAt: 0, frameReady: false, frameAt: 0, clock: null, videoTime: -1, lastUi: -1, raf: 0, vfc: 0, wake: null, loading: 'models', smoothers: [], hinted: null, muted: { audio: false, video: false } });
+const newLive = () => ({ stream: null, ac: null, nodes: [], startedAt: 0, frameReady: false, frameAt: 0, clock: null, videoTime: -1, lastUi: -1, raf: 0, vfc: 0, wake: null, loading: 'models', smoothers: [], hinted: null, muted: { audio: false, video: false }, watch: new CameraWatch() });
 const newScan = extra => new Scan({ people: count, seconds: mode, emit, log, ...extra });
 
 const threshold = () => Number($('threshold').value);
@@ -141,7 +142,7 @@ async function start() {
       t.onended = () => { if (id === token) stop('Capture ended'); };
       // iOS mutes tracks during calls, Siri or when another app takes the device.
       t.onmute = () => { if (id === token) { me.muted[t.kind] = true; log(t.kind + ' interrupted by the system'); } };
-      t.onunmute = () => { if (id === token) { me.muted[t.kind] = false; log(t.kind + ' resumed'); } };
+      t.onunmute = () => { if (id === token) { me.muted[t.kind] = false; log(t.kind + ' resumed'); if (t.kind === 'video') video.play().catch(() => {}); } };
     }
     const as = stream.getAudioTracks()[0]?.getSettings?.() || {}, vs = stream.getVideoTracks()[0]?.getSettings?.() || {};
     settings = { echoCancellation: as.echoCancellation ?? null, noiseSuppression: as.noiseSuppression ?? null, autoGainControl: as.autoGainControl ?? null, sampleRate: me.ac.sampleRate, frameRate: vs.frameRate ?? null };
@@ -168,7 +169,7 @@ async function start() {
 }
 /** Shows the camera. Safari may refuse play() yet start by itself, so what counts is whether pictures arrive. */
 async function preview(stream) {
-  video.muted = video.playsInline = video.autoplay = true; video.srcObject = stream; video.hidden = overlay.hidden = false; $('placeholder').hidden = true;
+  video.muted = video.playsInline = video.autoplay = true; connect(stream); video.hidden = overlay.hidden = false; $('placeholder').hidden = true;
   let refused = null; const showing = () => video.readyState >= 2 && video.videoWidth > 0 && !video.paused;
   for (const until = performance.now() + 8000; performance.now() < until;) {
     await video.play().catch(e => { refused = e; });
@@ -177,6 +178,8 @@ async function preview(stream) {
   }
   throw Error('Camera preview did not start' + (refused ? ': ' + refused.message : ''));
 }
+/** Pictures only: a microphone track on the video element can stall the picture or change the phone's audio route. */
+function connect(stream) { video.srcObject = new MediaStream(stream.getVideoTracks()); }
 async function connectAudio(me, id) {
   const ac = me.ac, src = ac.createMediaStreamSource(me.stream), mute = ac.createGain();
   mute.gain.value = 0; mute.connect(ac.destination); me.nodes.push(src, mute);
@@ -205,12 +208,20 @@ async function connectAudio(me, id) {
 /** Notes when each real camera frame was taken. */
 function watchFrames(id) {
   if (!video.requestVideoFrameCallback) return;
-  const next = (now, meta) => { if (id !== token) return; const f = frameTime(meta, performance.now()); live.frameAt = f.at; live.clock = f.source; scan.frames.camera++; live.frameReady = true; live.vfc = video.requestVideoFrameCallback(next); };
+  if (live.vfc) video.cancelVideoFrameCallback(live.vfc);
+  const next = (now, meta) => { if (id !== token) return; const f = frameTime(meta, performance.now()); arrived(f.at, f.source); live.vfc = video.requestVideoFrameCallback(next); };
   live.vfc = video.requestVideoFrameCallback(next);
+}
+function arrived(at, clock) { live.frameAt = at; live.clock = clock; scan.frames.camera++; live.frameReady = live.watch.frame(time()); }
+/** The picture froze: ask the video to play again, then connect it afresh. */
+function revive(remedy) {
+  log(`No new camera picture for ${(time() - live.watch.last).toFixed(1)} s (${video.paused ? 'paused' : 'playing'}, state ${video.readyState}, clock ${video.currentTime.toFixed(1)}); trying to ${remedy === 'play' ? 'resume' : 'reconnect'}`);
+  if (remedy === 'reconnect') { video.srcObject = null; connect(live.stream); }
+  video.play().catch(() => {}); watchFrames(token);
 }
 function newFrame() {
   if (video.readyState < 2 || scan.interrupted.video) return false;
-  if (!video.requestVideoFrameCallback && video.currentTime !== live.videoTime) { live.videoTime = video.currentTime; live.frameAt = performance.now(); live.clock = 'callback'; scan.frames.camera++; live.frameReady = true; }
+  if (!video.requestVideoFrameCallback && video.currentTime !== live.videoTime) { live.videoTime = video.currentTime; arrived(performance.now(), 'callback'); }
   return live.frameReady;
 }
 async function keepAwake(id) {
@@ -225,7 +236,8 @@ function tick() {
   if (t >= scan.seconds) { complete = true; stop('Scan complete'); return; }
   $('timer').textContent = clockText(t);
   $('cue').textContent = scan.seconds === 30 ? CUES[phaseAt(t)] : t < CALIBRATION_SECONDS ? CUES.quiet : 'Self-scan active';
-  scan.interrupted.video = live.muted.video; scan.interrupted.audio = live.muted.audio || live.ac?.state !== 'running';
+  if (live.muted.video) live.watch.hold(t); const remedy = live.watch.check(t); if (remedy) revive(remedy);
+  scan.interrupted.video = live.muted.video ? 'camera interrupted' : live.watch.frozen ? 'camera frozen' : null; scan.interrupted.audio = live.muted.audio || live.ac?.state !== 'running';
   if (!models.vision.busy && newFrame()) look(token).catch(e => { if (active) fail('Vision', e); });
   scan.tick(t);
   if (t - live.lastUi >= 0.5) { live.lastUi = t; showMetrics(t); render(); paint(); }
@@ -334,7 +346,7 @@ function stop(reason = 'Stopped') {
   if (live.ac) { live.ac.onstatechange = null; live.ac.close().catch(() => {}); }
   live.wake?.release?.().catch?.(() => {}); live.nodes = []; live.stream = live.ac = live.wake = null;
   video.pause(); video.srcObject = null; video.hidden = overlay.hidden = true; $('placeholder').hidden = false; ctx.clearRect(0, 0, overlay.width, overlay.height);
-  finished = live.startedAt > 0; if (finished) scan.finish(time()); // a scan that never began has nothing to report
+  finished = live.startedAt > 0; if (finished) { scan.finish(time()); settings.cameraFreezes = live.watch.freezes; settings.cameraFrozenSeconds = Math.round(10 * live.watch.total(time())) / 10; } // a scan that never began has nothing to report
   if (!scan.solo) clearConsent(); // the next group may be different people
   $('hud').textContent = 'OFFLINE'; $('cue').textContent = reason; status(reason + '. Camera and microphone off.');
   render(); paint(); controls(); emit('state', { ...states, stopped: reason });

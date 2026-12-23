@@ -39,7 +39,7 @@ export class Scan {
     this.people = Array.from({ length: people }, () => new Person()); this.solo = people === 1;
     this.tracker = new PeopleTracker(people); this.guard = new PersonGuard(); this.ended = null;
     this.setBackground(background);
-    this.available = { face: true, pose: true }; this.interrupted = { video: false, audio: false };
+    this.available = { face: true, pose: true }; this.interrupted = { video: null, audio: false }; // video: the reason there are no new pictures
     this.frames = { camera: 0, face: 0, faceValid: 0, faceCrops: 0, pose: 0, poseValid: 0 }; this.delays = [];
     this.rows = []; this.waiting = []; this.inFlight = null; this.lastRow = -1; this.rowGap = seconds > 300 ? 0.2 : 0.06; // long scans store less
     this.swept = -9; this.tile = 0; this.cropCost = 25;
@@ -156,6 +156,7 @@ export class Scan {
   restart(i, at, why) { const p = this.people[i]; p.calibrator = new Calibrator({ from: at + 0.5, to: at + CALIBRATION_SECONDS }); p.late = true; p.smooth = {}; p.restarts++; this.log(`P${i + 1}: ${why}; measuring a new baseline`); }
   /** Advice worth showing right now, or null. */
   hint(t) {
+    if (this.interrupted.video) return this.interrupted.video === 'camera frozen' ? 'The camera picture is frozen; trying to restart it. Sound is still measured.' : 'Something else is using the camera. Sound is still measured.';
     const near = this.people.map((p, i) => (p.unclear || p.unsure) && this.tracker.live(i, t) ? 'P' + (i + 1) : null).filter(Boolean);
     return near.length > 1 ? `${near.join(' and ')} are hard to tell apart. Leave a little space between you.` : null;
   }
@@ -174,7 +175,7 @@ export class Scan {
   }
   /** Call often. Adds rows when no face result has come for a while, and completes rows whose sound has arrived. */
   tick(t, force = false) {
-    for (const k of ['face', 'pose']) { const why = !this.available[k] ? 'model unavailable' : this.interrupted.video ? 'camera interrupted' : null; if (why) for (const p of this.people) p.reading.missAll(k, why); }
+    for (const k of ['face', 'pose']) { const why = !this.available[k] ? 'model unavailable' : this.interrupted.video; if (why) for (const p of this.people) p.reading.missAll(k, why); }
     const pending = this.inFlight ? this.inFlight.at : Infinity; if (t - this.lastRow > Math.max(0.3, 1.5 * this.rowGap) && pending === Infinity) this.row(t - 0.05);
     while (this.waiting.length) {
       const row = this.waiting[0], block = this.interrupted.audio ? null : this.sound?.history.around(row.t, PITCH_BLOCK);

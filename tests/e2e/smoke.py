@@ -38,11 +38,11 @@ PHONE = dict(viewport={'width': 390, 'height': 844}, device_scale_factor=2, has_
 # Software WebGL for the models, and ordinary software drawing for everything else.
 FLAGS = cli.args.split() if cli.args is not None else ['--enable-unsafe-swiftshader']
 
-def open_page(people, mock=None, init='', offline=False, size=(1280, 720), **ctx):
+def open_page(people, mock=None, init='', offline=False, size=(1280, 720), freeze=None, **ctx):
     c = browser.new_context(accept_downloads=True, **ctx); page = c.new_page(); pages.append(page); page.errs = []; page.external = []
     page.on('pageerror', lambda e: page.errs.append(str(e)))
     c.on('request', lambda r: page.external.append(r) if not r.url.startswith((BASE, 'blob:', 'data:')) else None)
-    page.add_init_script(f'window.__scene={json.dumps({"people": people, "w": size[0], "h": size[1]})};{init};window.__ev={{}};for(const n of ["row","audio","calibration","state"])document.addEventListener("ms:"+n,()=>__ev[n]=(__ev[n]||0)+1)')
+    page.add_init_script(f'window.__scene={json.dumps({"people": people, "w": size[0], "h": size[1], "freeze": freeze})};{init};window.__ev={{}};for(const n of ["row","audio","calibration","state"])document.addEventListener("ms:"+n,()=>__ev[n]=(__ev[n]||0)+1)')
     if not REAL:
         body = MOCK.replace('BASE', BASE).replace('CONFIG', json.dumps(mock or {}))
         c.route('https://**/*', lambda r: r.abort() if offline else r.fulfill(body=body, content_type='text/javascript', headers={'access-control-allow-origin': '*'}))
@@ -144,6 +144,15 @@ def leaving():
 def portrait():
     page = open_page([{'x': 0.5, 'y': 0.3, 'h': 700}], size=(720, 1280)); r = scan(page, 7 if REAL else 4); m = metric(r['people'][0], 'headTilt'); facts(page, r)
     check('portrait camera works', m['n'] > 10 and close_to(m['median'], 10, 4), (m['n'], m['median']))
+
+@scenario('frozen camera')
+def frozen():
+    # The picture stops for four seconds while sound goes on, as after a call on a phone.
+    page = open_page([{'x': 0.5}], freeze=[4, 8]); start(page, 'quick'); page.wait_for_timeout(6500); told = page.text_content('#status'); page.wait_for_timeout(5000); page.click('#stop'); r = export(page); facts(page, r)
+    seen = [x['t'] for x in r['rows'] if 'headTilt' in x]; why = {x['why'].get('headTilt') for x in r['rows'] if 5.8 < x['t'] < 7.8}
+    check('frozen camera: nothing is measured from an old picture', not [t for t in seen if 4.4 < t < 7.9], [t for t in seen if 4.4 < t < 7.9])
+    check('frozen camera: the reason is recorded and shown', why == {'camera frozen'} and 'frozen' in told and r['capture']['cameraFreezes'] == 1 and 3 < r['capture']['cameraFrozenSeconds'] < 5.5, (why, told, r['capture']))
+    check('frozen camera: measuring resumes and sound never stopped', len([t for t in seen if t > 8.3]) > 10 and r['audio']['gaps'] == 0 and not page.errs, (len(seen), r['audio']['gaps'], page.errs, page.text_content('#log')))
 
 @scenario('fallbacks')
 def fallbacks():
