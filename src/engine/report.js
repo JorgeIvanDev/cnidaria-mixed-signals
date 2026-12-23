@@ -1,6 +1,6 @@
 // Turns a finished scan into the on-page report and the exported file. No page code.
 import { METRICS, summarise } from './measurement.js';
-import { compare } from './laughter.js';
+import { checkMarks, compare } from './laughter.js';
 import { finite, median } from './math.js';
 
 const SOURCE = Object.fromEntries(METRICS.map(m => [m.key, m.source]));
@@ -11,7 +11,7 @@ const line = m => m.median === null ? `${m.name}: Unavailable${topReason(m.missi
   : `${m.name}: ${m.median.toFixed(2)} ${m.unit}${m.spread === null ? '' : ' ±' + m.spread.toFixed(2)} (${m.n} samples, ${pct(m.coverage)} coverage, conf ${m.confidence.toFixed(2)})`;
 
 export function reportText(scan, { chosen, settings = {}, marks = [], soundReady = true }) {
-  const e = scan.events(chosen), group = !scan.solo, moved = x => x.people.filter(p => p.face).map(p => 'P' + p.person).join(', '), delay = scan.delay();
+  const e = scan.events(chosen), group = !scan.solo, moved = x => x.people.filter(p => p.face).map(p => 'P' + p.person).join(', '), delay = scan.delay(), own = checkMarks(e, marks);
   return [
     ...(group ? [`People: ${scan.people.length}`] : []),
     `Audio model: ${soundReady ? 'ready' : 'UNAVAILABLE'} · capture ${settings.capture || 'not started'}`,
@@ -23,7 +23,7 @@ export function reportText(scan, { chosen, settings = {}, marks = [], soundReady
     ...scan.people.map((p, i) => { const l = scan.lag(p); return l ? `Mouth-to-sound offset${group ? ' P' + (i + 1) : ''}: ${Math.round(l.seconds * 1000)} ms (match ${l.strength.toFixed(2)})` : null; }).filter(Boolean),
     ...(settings.cameraFreezes ? [`Camera picture froze ${settings.cameraFreezes === 1 ? 'once' : settings.cameraFreezes + ' times'}, ${settings.cameraFrozenSeconds} s in total`] : []),
     `Frames withheld (${group ? 'more people than agreed' : 'possible second person'}): ${scan.guard.total}`,
-    'Self-marked laughs: ' + marks.length, '',
+    marks.length ? `Self-marked laughs: ${own.marked} · ${own.found} detected${own.unmarked ? ` · ${own.unmarked} detected without a mark` : ''}` : 'Self-marked laughs: 0', '',
     'Candidate laughter events (not confirmed): ' + e.length,
     ...e.slice(0, 20).map(x => `  ${x.start.toFixed(1)}–${x.end.toFixed(1)} s · peak ${x.peak.toFixed(2)} · ${x.evidence}${x.face === null ? ' (face not measured)' : group && x.face ? ` (face moved: ${moved(x)})` : ''}`),
     ...(group && e.length ? ['  One microphone hears everyone: face movement does not prove who laughed.'] : []),
@@ -47,6 +47,6 @@ export function exportData(scan, { version, runtime, complete, promptsFollowed, 
     audio: { blocks: scan.blocks, silentBlocks: scan.silentBlocks, clippedBlocks: scan.clippedBlocks, gaps: scan.sound?.pipeline.gaps ?? 0, peakDbfs: scan.peak, skippedWindows: scan.skipped, noiseLearned: !!scan.noise },
     frames: scan.frames, withheldFrames: scan.guard.total, performance: { ...scan.scheduler.stats(), pictureToResultMs: delay === null ? null : 1000 * delay }, frameClock: clock,
     people: scan.people.map((p, i) => ({ person: i + 1, calibration: p.calibrator.result, baselineLate: p.late, restarts: p.restarts, doubts: p.doubts, withheldResults: p.withheld, pictureClarity: median(p.clarities), unsureRows: p.rows.length - scan.trusted(p).length, mouthToSound: scan.lag(p), summary: notAudio(summarise(scan.trusted(p))) })),
-    sharedAudio: audioOnly(summarise(scan.rows)), events: scan.events(chosen), phaseComparison: scan.seconds === 30 ? compare(scan.windows, th.value) : null, marks, windows: scan.windows, rows: scan.rows, errors,
+    ownMarks: checkMarks(scan.events(chosen), marks), sharedAudio: audioOnly(summarise(scan.rows)), events: scan.events(chosen), phaseComparison: scan.seconds === 30 ? compare(scan.windows, th.value) : null, marks, windows: scan.windows, rows: scan.rows, errors,
   }, (k, v) => round(v));
 }

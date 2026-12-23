@@ -73,3 +73,12 @@ export function corroborateGroup(events, people) {
     return { ...e, face, people: list, evidence: face ? 'model + face' : 'model only' };
   });
 }
+
+/**
+ * Compares detected events with the laughs people marked themselves: the only ground truth a real scan has. A tap comes
+ * after the laugh began, so an event counts when it overlaps the seconds before the tap.
+ */
+export function checkMarks(events, marks, { before = 4, after = 1 } = {}) {
+  const fits = (e, m) => e.start <= m.t + after && e.end >= m.t - before;
+  return { marked: marks.length, found: marks.filter(m => events.some(e => fits(e, m))).length, unmarked: events.filter(e => !marks.some(m => fits(e, m))).length };
+}

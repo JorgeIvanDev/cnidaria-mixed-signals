@@ -4,7 +4,7 @@ import { circularMedian, median, OneEuro, wrap180 } from '../../src/engine/math.
 import { Reading, summarise } from '../../src/engine/measurement.js';
 import { Calibrator } from '../../src/engine/calibration.js';
 import { Scheduler } from '../../src/engine/scheduler.js';
-import { compare, corroborate, detectEvents, effectiveThreshold, phaseOf } from '../../src/engine/laughter.js';
+import { checkMarks, compare, corroborate, detectEvents, effectiveThreshold, phaseOf } from '../../src/engine/laughter.js';
 import { H as V05 } from '../../src/helpers.js';
 import { rng } from './synthetic.mjs';
 
@@ -62,3 +62,9 @@ test('face evidence is unknown, not negative, when the face was not measured', (
 });
 test('windows across a prompt change belong to no phase', () => { assert.equal(phaseOf(4.5, 5.4), null); assert.equal(phaseOf(4, 5), 'quiet'); assert.equal(compare([{ phase: 'speech', score: null }], 0.1)[1].n, 0); });
 test('median ignores invalid values', () => { assert.equal(median([1, NaN, 3, null]), 2); assert.equal(median([]), null); });
+
+test('self-marked laughs are compared with detected ones, allowing for a late tap', () => {
+  const events = [{ start: 10, end: 11.5 }, { start: 20, end: 21 }, { start: 40, end: 41 }];
+  assert.deepEqual(checkMarks(events, [{ t: 12.8 }, { t: 20.2 }, { t: 30 }]), { marked: 3, found: 2, unmarked: 1 });
+  assert.deepEqual(checkMarks(events, []), { marked: 0, found: 0, unmarked: 3 }); assert.deepEqual(checkMarks([], [{ t: 5 }]), { marked: 1, found: 0, unmarked: 0 });
+});
