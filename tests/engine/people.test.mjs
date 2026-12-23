@@ -58,6 +58,20 @@ test('a head missed for one frame does not raise lasting doubt between close nei
 });
 test('a rough body box keeps a slot alive without replacing a precise face box', () => { const tr = new PeopleTracker(1); tr.observe([at(600, 200, 80)], 0); tr.observe([{ ...at(610, 205, 130), rough: true }], 0.2); assert.equal(tr.slots[0].size, 80); assert.equal(tr.slots[0].t, 0.2); });
 
+test('a swap nobody noticed is caught by clothing, and the doubt reaches back to when the clothes last matched', () => {
+  const tr = new PeopleTracker(2), RED = [0.7, -0.1, 0], BLUE = [-0.5, 0.4, 0], found = [];
+  for (let k = 0; k < 40; k++) { const t = k / 5; tr.observe([at(900), at(300)], t).slots.forEach((s, i) => tr.see(i, (s.index === 0) === (t < 4) ? RED : BLUE, t)); found.push(...tr.review(t).map(d => ({ ...d, t }))); }
+  assert.deepEqual(found.map(d => [d.slot, d.sure, d.moved]).sort(), [[0, true, true], [1, true, true]]); assert.ok(found.every(d => d.from < 4 && d.from > 3.5 && d.t < 5.2), JSON.stringify(found));
+  assert.equal(Math.round(tr.slots[0].x), 300, 'each number stays with its person'); assert.equal(tr.unclear(0, 7.8), null);
+});
+test('a chest covered by a neighbour is not a swap while that neighbour still wears their own clothes', () => {
+  const tr = new PeopleTracker(2), RED = [0.7, -0.1, 0], BLUE = [-0.5, 0.4, 0], found = [];
+  for (let k = 0; k < 60; k++) { const t = k / 5; tr.observe([at(900), at(300)], t); tr.see(0, RED, t); tr.see(1, t > 4 && t < 9 ? RED : BLUE, t); found.push(...tr.review(t)); } assert.deepEqual(found, []); assert.equal(tr.unsure.size, 0);
+});
+test('a neighbour walking closer may cover the chest even though they were last seen further away', () => { // recorded on macOS: a bare arm read as clothes
+  const tr = new PeopleTracker(2), BLUE = [-0.5, 0.4, 0], ARM = [0.28, -0.04, 0.04]; for (let k = 0; k < 20; k++) { const t = k / 10; tr.observe([at(900), at(300 + 20 * k)], t); if (k < 12) tr.see(0, BLUE, t); }
+  const before = tr.looks[0].length; tr.observe([at(900)], 2.4, { sees: () => 0 }); tr.see(0, ARM, 2.4); assert.equal(tr.looks[0].length, before);
+});
 test('audit: restless simulated groups never mix people up unnoticed or get stopped by mistake', () => {
   for (const [n, most, least] of [[2, 0.002, 0.65], [3, 0.002, 0.27], [4, 0.002, 0.1]]) { const a = audit(PeopleTracker, n); assert.ok(a.wrong <= most, `${n} people: ${(100 * a.wrong).toFixed(2)}% silently wrong`); assert.equal(a.falseStops, 0); assert.ok(a.right >= least, `${n} people: only ${(100 * a.right).toFixed(0)}% usable`); }
 });

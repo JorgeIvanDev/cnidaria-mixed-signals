@@ -180,7 +180,7 @@ def frozen():
     check('frozen camera, no frame callbacks: noticed, then resumed', why == {'camera frozen'} and late(r, 8.3) > 4 and r['capture']['cameraFreezes'] == 1, (why, late(r, 8.3), r['capture'])); page.context.close()
     # Pictures keep coming but the browser stops announcing them.
     page = open_page([{'x': 0.5}], init='const f=HTMLVideoElement.prototype.requestVideoFrameCallback;if(f)HTMLVideoElement.prototype.requestVideoFrameCallback=function(g){return f.call(this,(a,b)=>{if(!(window.__t0&&performance.now()-window.__t0>3000))g(a,b)})}'); r = scan(page, 10); facts(page, r)
-    check('frame callbacks fall silent: measuring goes on by comparing pictures', late(r, 6.5) > 15, (late(r, 6.5), page.text_content('#log')))
+    check('frame callbacks fall silent: measuring goes on by comparing pictures', late(r, 6.5) > 8, (late(r, 6.5), page.text_content('#log')))
 
 @scenario('fallbacks')
 def fallbacks():

@@ -59,6 +59,8 @@ export class PeopleTracker {
     this.slots = Array.from({ length: count }, () => null);
     this.looks = Array.from({ length: count }, () => []); // recent clothing colours, only from unobstructed views
     this.knots = [];
+    this.odd = Array.from({ length: count }, () => []); // latest clothing views, if they look like someone else's
+    this.worn = []; this.apart = []; // when each slot's clothing last matched, and when it was last well away from everyone
     this.unsure = new Set(); // slots already reported as unsure
     this.met = null; this.greeted = 0; // when the first head was seen, and in how many whole views since
     this.hold = LIVE; // longer on slow devices, see `paced`
@@ -69,6 +71,8 @@ export class PeopleTracker {
   fresh(i, t) { const s = this.slots[i]; return s && t - s.t <= FRESH ? s : null; }
   indices() { return this.slots.map((_, i) => i); }
 
+  /** Whether person j may be within this many face sizes of `b` by now, given when they were last seen and how they move. */
+  near(j, b, room, t) { const s = this.slots[j], dt = t - s.t; return gap(s, b) < room + eager(s) * Math.min(SPEED * dt, SURGE / 2 * dt * dt); }
   strain(i, b, t) {
     const v = strain(this.slots[i], b, t);
     return this.live(i, t) ? v : Math.min(1, v); // someone who left can come back anywhere
@@ -95,8 +99,8 @@ export class PeopleTracker {
   observe(boxes, t, { sees = () => 1, fill = true } = {}) {
     const all = this.indices(), [best, ...others] = this.explain(boxes, t, sees), out = all.map(i => ({ index: best.map.get(i) ?? -1, first: false }));
     for (const p of others) { if (p.cost >= best.cost + MARGIN) break; const differ = all.filter(i => p.map.get(i) !== best.map.get(i)); if (differ.length) this.tie(differ, t); }
-    // Someone reappearing could be anyone close by, or anyone else who is out of view.
-    for (const [i, f] of best.map) if (!this.live(i, t)) this.tie([i, ...all.filter(j => j !== i && this.slots[j] && (this.live(j, t) ? gap(this.slots[j], boxes[f]) < 1.5 : !best.map.has(j)))], t);
+    // Someone reappearing could be anyone close by, anyone who may have come close since they were last seen, or anyone else who is out of view.
+    for (const [i, f] of best.map) if (!this.live(i, t)) this.tie([i, ...all.filter(j => j !== i && this.slots[j] && (this.live(j, t) ? this.near(j, boxes[f], 1.5, t) : !best.map.has(j)))], t);
     const left = boxes.map((b, f) => ({ b, f })).filter(x => ![...best.map.values()].includes(x.f)).sort((p, q) => q.b.x - p.b.x); // left-most in the mirrored preview first
     // People accounted for: heads in view, plus anyone seen elsewhere a moment ago who cannot be one of them.
     const elsewhere = all.filter(i => out[i].index < 0 && this.fresh(i, t) && !left.some(x => this.strain(i, { ...x.b, size: this.slots[i].size }, t) < Infinity)).length;
@@ -106,6 +110,7 @@ export class PeopleTracker {
     const wait = t - (this.met ?? t), settling = this.slots.every(s => !s) && boxes.length < all.length && (wait < 1.5 || this.greeted < 4 && wait < 3); // slow devices need longer for a few views
     if (fill && !settling) for (const { f } of left) { const i = all.find(j => !this.slots[j] && out[j].index < 0); if (i === undefined) break; out[i] = { index: f, first: true }; }
     out.forEach((o, i) => { if (o.index >= 0) this.update(i, boxes[o.index], t); });
+    all.forEach(i => { if (out[i].index >= 0 && !all.some(j => j !== i && this.live(j, t) && gap(this.slots[i], this.slots[j]) < 2)) this.apart[i] = t; });
     return { slots: out, stranger };
   }
   update(i, box, t) {
@@ -120,18 +125,33 @@ export class PeopleTracker {
 
   /** Clothing colour of slot i, from a view of the body. Ignored while anyone stands close enough to cover it. */
   see(i, look, t) {
-    if (!look || this.indices().some(j => j !== i && this.live(j, t) && gap(this.slots[i], this.slots[j]) < ROOM)) return;
+    if (!look || this.indices().some(j => j !== i && this.live(j, t) && this.near(j, this.slots[i], ROOM, t))) return;
     const knot = this.knots.find(k => k.members.has(i));
     if (knot) { const list = knot.now.get(i) || []; list.push(look); knot.now.set(i, list); return; }
-    this.looks[i].push(look); if (this.looks[i].length > 15) this.looks[i].shift();
+    const rival = this.rival(i, look);
+    if (rival === null) { this.odd[i] = []; this.worn[i] = t; this.looks[i].push(look); if (this.looks[i].length > 15) this.looks[i].shift(); return; }
+    // Repeatedly in someone else's clothes: these two may have traded places unnoticed. That needs both to look exchanged,
+    // or the other to be out of view. One alone is more likely covered by a neighbour's arm.
+    this.odd[i].push(look); const other = this.odd[rival].length; if (this.live(rival, t) ? !other || this.odd[i].length + other < 3 : this.odd[i].length < 3) return;
+    this.tie([i, rival], t, { from: Math.min(this.worn[i] ?? t, this.worn[rival] ?? t), clothes: true }); // doubt everything since the clothes last matched
+    const { now } = this.knots.find(k => k.members.has(i)); for (const m of [i, rival]) { if (this.odd[m].length) now.set(m, this.odd[m]); this.odd[m] = []; }
   }
-  /** Puts the identity of these slots in doubt. Joining an existing knot restarts its evidence. */
-  tie(members, t) {
-    const all = new Set(members), before = new Map(members.map(i => [i, { ...this.slots[i] }])); // where they were while still certain
+  /** The person whose clothes this view shows, if they are clearly not those of slot i. Otherwise null. */
+  rival(i, look) {
+    const known = j => this.looks[j].length >= LOOKS; if (!known(i) || lookGap(look, typical(this.looks[i])) <= OTHER) return null;
+    return this.indices().filter(j => j !== i && known(j)).map(j => ({ j, d: lookGap(look, typical(this.looks[j])) })).filter(x => x.d < SAME).sort((a, b) => a.d - b.d)[0]?.j ?? null;
+  }
+  /**
+   * Puts the identity of these slots in doubt. Joining an existing knot restarts its evidence. A mistake can slip in just
+   * before anyone notices, so the doubt reaches back to `from`: when these people were last well apart, at most a second.
+   * Kept per person, because someone who joins an old doubt was fine until then.
+   */
+  tie(members, t, { from = Math.max(t - 1, Math.min(...members.map(i => this.apart[i] ?? t))), clothes = false } = {}) {
+    const all = new Set(members), before = new Map(members.map(i => [i, { ...this.slots[i] }])), since = new Map(members.map(i => [i, from])); // where they were while still certain
     // Someone who simply came back, and whose clothing was never seen, cannot be checked: assume the same person.
     if (all.size === 1 && this.looks[members[0]].length < LOOKS) return;
-    this.knots = this.knots.filter(k => { if (![...k.members].some(i => all.has(i))) return true; for (const i of k.members) { all.add(i); before.set(i, k.before.get(i)); } return false; });
-    this.knots.push({ members: all, since: t, now: new Map(), before });
+    this.knots = this.knots.filter(k => { if (![...k.members].some(i => all.has(i))) return true; for (const i of k.members) { all.add(i); before.set(i, k.before.get(i)); since.set(i, Math.min(k.from.get(i), since.get(i) ?? Infinity)); } clothes ||= k.clothes; return false; });
+    this.knots.push({ members: all, since: t, from: since, clothes, now: new Map(), before });
   }
   /** Why slot i cannot be measured right now, or null. */
   unclear(i, t) {
@@ -140,20 +160,20 @@ export class PeopleTracker {
   }
 
   /**
-   * Settles knots whose members have separated. Returns [{ slot, sure, moved, since, alone }] when something changes. When
+   * Settles knots whose members have separated. Returns [{ slot, sure, moved, since, from, alone }] when something changes. When
    * clothing shows that two people swapped, their slots are exchanged, so a slot number keeps meaning the same person.
    */
   review(t) {
     const out = [];
     for (const k of [...this.knots]) {
       const here = [...k.members].filter(i => this.live(i, t)), waited = t - k.since; if (!here.length) continue; // all gone; checked again on return
-      const close = here.some(i => here.some(j => i < j && gap(this.slots[i], this.slots[j]) < CLEAR)), ready = !close && here.every(i => (k.now.get(i)?.length || 0) >= LOOKS), byMotion = this.follow(k, here, t);
+      const close = here.some(i => here.some(j => i < j && gap(this.slots[i], this.slots[j]) < CLEAR)), ready = !close && here.every(i => (k.now.get(i)?.length || 0) >= LOOKS), byMotion = k.clothes ? null : this.follow(k, here, t); // the clothes already contradicted the motion
       if (!byMotion && !ready && waited < PATIENCE) continue;
       const sure = byMotion || this.settle(k, here, ready);
       if (here.every(i => sure.has(i))) { this.knots.splice(this.knots.indexOf(k), 1); out.push(...this.release(k, sure)); continue; }
       // Not settled. Say so once, keep looking with the newest views only.
       for (const list of k.now.values()) if (list.length > 6) list.splice(0, list.length - 6);
-      for (const i of k.members) if (!this.unsure.has(i)) { this.unsure.add(i); out.push({ slot: i, sure: false, moved: false, since: k.since, alone: k.members.size === 1 }); }
+      for (const i of k.members) if (!this.unsure.has(i)) { this.unsure.add(i); out.push({ slot: i, sure: false, moved: false, since: k.since, from: k.from.get(i), alone: k.members.size === 1 }); }
     }
     return out;
   }
@@ -183,6 +203,6 @@ export class PeopleTracker {
     const members = [...k.members], old = new Map(members.map(i => [i, this.slots[i]])), from = new Map([...sure].map(([place, person]) => [person, place])), spare = members.filter(i => !sure.has(i));
     for (const p of members.filter(p => !from.has(p))) from.set(p, spare.includes(p) ? spare.splice(spare.indexOf(p), 1)[0] : null);
     for (const [p, place] of from) if (place === null) from.set(p, spare.shift());
-    return members.map(p => { this.slots[p] = old.get(from.get(p)); this.unsure.delete(p); return { slot: p, sure: true, moved: from.get(p) !== p, since: k.since }; });
+    return members.map(p => { this.slots[p] = old.get(from.get(p)); this.unsure.delete(p); return { slot: p, sure: true, moved: from.get(p) !== p, since: k.since, from: k.from.get(p) }; });
   }
 }

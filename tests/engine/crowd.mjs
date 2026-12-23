@@ -41,7 +41,7 @@ export function crowd(seed, count, { seconds = 60, alike = 0.3, restless = 1, se
  * Counts readings that reach the right person, the wrong person without any warning, or are flagged or withheld.
  */
 export function follow(Tracker, scene, count, { clothes = true, rate = 18 } = {}) { // `rate`: looks per second; 5 is a slow phone
-  const tr = new Tracker(count), owner = [], unsure = [], out = { right: 0, wrong: 0, flagged: 0, withheld: 0, falseStops: 0 }; let hits = [];
+  const tr = new Tracker(count), owner = [], unsure = [], out = { right: 0, wrong: 0, flagged: 0, withheld: 0, falseStops: 0 }, written = []; let hits = [];
   tr.paced?.(count * 4 / 3 / rate);
   for (let t = 0, k = 0; t < scene.seconds; t += 1 / rate, k++) {
     const got = []; let stranger;
@@ -54,8 +54,12 @@ export function follow(Tracker, scene, count, { clothes = true, rate = 18 } = {}
       const a = tr.observe(seen, t, { fill: false, sees: s => Math.abs(s.x - me.x) < half - 0.35 * s.size && Math.abs(s.y - me.y) < half - 0.35 * s.size ? 1 : 0 }); stranger = a.stranger; if (a.slots[i].index >= 0) got[i] = seen[a.slots[i].index].who;
     }
     hits = hits.filter(h => t - h < 3); if (stranger) hits.push(t); if (hits.length >= 3) { out.falseStops++; hits = []; }
-    const unclear = tr.indices().map(i => tr.unclear(i, t)), done = tr.review(t); for (const d of done) unsure[d.slot] = !d.sure;
-    got.forEach((who, i) => { if (who == null) return; owner[i] ??= who; if (unclear[i] || done.some(d => d.slot === i)) out.withheld++; else if (unsure[i]) out.flagged++; else out[owner[i] === who ? 'right' : 'wrong']++; });
+    const unclear = tr.indices().map(i => tr.unclear(i, t)), done = tr.review(t); for (const d of done) {
+      // The app marks earlier readings as unsure when a doubt reaches back to them.
+      if (!d.sure || d.moved) for (const w of written) if (w.i === d.slot && w.t >= (d.from ?? Infinity) && w.as !== 'flagged') { out[w.as]--; out.flagged++; w.as = 'flagged'; }
+      unsure[d.slot] = !d.sure;
+    }
+    got.forEach((who, i) => { if (who == null) return; owner[i] ??= who; if (unclear[i] || done.some(d => d.slot === i)) out.withheld++; else if (unsure[i]) out.flagged++; else { const as = owner[i] === who ? 'right' : 'wrong'; out[as]++; written.push({ i, t, as }); } });
   }
   return out;
 }

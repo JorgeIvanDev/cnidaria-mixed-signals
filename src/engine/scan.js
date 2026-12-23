@@ -18,6 +18,7 @@ const SWEEP = 1; // how often the whole scene is searched for faces
 const SMALLEST = 0.12; // the face detector misses faces smaller than this share of the picture it is given
 const BATCH_MS = 150; // most time spent on faces from one camera frame, when working in the background
 const PITCH_BLOCK = 4096, SOUND_WAIT = 0.6; // samples; seconds a row waits for the sound of its moment
+export const GRAINY = 3; // picture clarity below which more light would help
 const round3 = x => Math.round(x * 1000) / 1000;
 
 class Person {
@@ -155,10 +156,15 @@ export class Scan {
     for (const d of this.tracker.review(at)) {
       const p = this.people[d.slot], name = 'P' + (d.slot + 1); p.unclear ||= 'checking who is who'; // positions may just have been exchanged; start from the next picture
       if (d.sure && p.unsure) this.log(`${name}: recognised again by clothing`); else if (d.moved) this.log(`${name}: swapped places, told apart by clothing`); else if (!d.sure) this.log(d.alone ? `${name}: someone in different clothing came back at ${d.since.toFixed(1)} s; may be another person, readings are kept apart` : `${name}: cannot tell who is who since ${d.since.toFixed(1)} s; readings are kept apart until it is clear`);
-      if (!d.sure || p.unsure || d.moved) { const doubt = { from: round3(d.since), until: round3(at), settled: d.sure, swapped: d.moved }; p.doubts.push(doubt); this.emit('identity', { person: d.slot + 1, ...doubt }); }
+      if (!d.sure || p.unsure || d.moved) { const doubt = { from: round3(d.from), until: round3(at), settled: d.sure, swapped: d.moved }; p.doubts.push(doubt); this.recall(p, d.from); this.emit('identity', { person: d.slot + 1, ...doubt }); }
       p.unsure = !d.sure;
     }
     for (const p of this.people) if (p.unclear) { p.withheld++; const face = p.face; this.blank(p, p.unclear); p.face = face; }
+  }
+  /** Readings since `from` could be another person's after all: mark the ones already written as well. */
+  recall(p, from) {
+    const n = this.people.indexOf(p); for (const r of this.waiting) { const mine = n ? r.people[n - 1] : r; if (mine.t >= from) mine.unsure = true; }
+    for (let k = p.rows.length - 1; k >= 0 && p.rows[k].t >= from; k--) p.rows[k].unsure = true; p.mouth = p.mouth.filter(m => m.t < from);
   }
   /** Starts a new neutral baseline, for someone who arrived late or on request. */
   restart(i, at, why) { const p = this.people[i]; p.calibrator = new Calibrator({ from: at + 0.5, to: at + CALIBRATION_SECONDS }); p.late = true; p.smooth = {}; p.restarts++; this.log(`P${i + 1}: ${why}; measuring a new baseline`); }
@@ -167,7 +173,7 @@ export class Scan {
     if (this.interrupted.video) return this.interrupted.video === 'camera frozen' ? 'The camera picture is frozen; trying to restart it. Sound is still measured.' : 'Something else is using the camera. Sound is still measured.';
     const near = this.people.map((p, i) => (p.unclear || p.unsure) && this.tracker.live(i, t) ? 'P' + (i + 1) : null).filter(Boolean);
     if (near.length > 1) return `${near.join(' and ')} are hard to tell apart. Leave a little space between you.`;
-    const dim = this.people.map((p, i) => p.clarity !== null && p.clarity < 4.5 && this.tracker.live(i, t) ? 'P' + (i + 1) : null).filter(Boolean);
+    const dim = this.people.map((p, i) => p.clarity !== null && p.clarity < GRAINY && this.tracker.live(i, t) ? 'P' + (i + 1) : null).filter(Boolean);
     return dim.length ? `The picture is dark and grainy${this.solo ? '' : ' around ' + dim.join(' and ')}. More light on the face gives finer readings.` : null;
   }
 
