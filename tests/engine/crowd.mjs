@@ -27,8 +27,8 @@ export function crowd(seed, count, { seconds = 60, alike = 0.3, restless = 1, se
     const now = people.map(p => place(p, t)), out = [];
     now.forEach((a, i) => {
       const cover = now.some((b, j) => j !== i && b.size > a.size && Math.hypot(a.x - b.x, a.y - b.y) < 0.45 * b.size); if (cover || r() < miss) return;
-      // A nearer body hides the chest: its clothes when close, its bare arm out to 1.7 face widths from its centre.
-      const front = now.findIndex((b, j) => j !== i && b.size > a.size && Math.abs(a.x - b.x) < 1.7 * b.size), cover2 = front < 0 ? null : Math.abs(a.x - now[front].x) < 1.05 * now[front].size ? people[front].look : SKIN, look = people[i].look.map((v, k) => (cover2 ? 0.4 * v + 0.6 * cover2[k] : v) + gauss(0.08) + lit(a.x)[k]);
+      // A nearer body hides the chest: its clothes when close, its bare arm until the two are 2 face widths apart.
+      const front = now.findIndex((b, j) => j !== i && b.size > a.size && Math.abs(a.x - b.x) < 2 * b.size), cover2 = front < 0 ? null : Math.abs(a.x - now[front].x) < 1.05 * now[front].size ? people[front].look : SKIN, look = people[i].look.map((v, k) => (cover2 ? 0.4 * v + 0.6 * cover2[k] : v) + gauss(0.08) + lit(a.x)[k]);
       out.push({ who: i, x: a.x + gauss(noise * a.size), y: a.y + gauss(noise * a.size), size: a.size * Math.exp(gauss(sizeNoise)), rough, look });
     });
     return out.sort(() => r() - 0.5);

@@ -17,7 +17,7 @@ const MARGIN = 0.6; // explanations this close in cost cannot be told apart
 const UNKNOWN = 0.6, EXTRA = 1.2; // cost of calling a head a newcomer, or an extra person when all places are known
 const HIDDEN = 0.55, TOUCH = 0.35; // heads closer than this partly cover each other; closer than this, one hides the other
 const CLEAR = 1.25; // far enough apart to tell places from each other
-const ROOM = 1.6; // far enough apart that a neighbour's shoulder or bare arm does not cover the chest
+const ROOM = 2.2; // far enough apart that a neighbour's shoulder or bare arm (1.7 face widths from their middle) does not cover the chest (0.3 wide)
 const BRIEF = 0.8; // seconds for which "they kept moving that way" is good evidence
 const SAME = 0.4, OTHER = 0.55, DISTINCT = 0.4, APART = 0.45; // clothing colour distances: same person, someone else, needed advantage over other explanations, clothes that differ at all
 const SHADE = 0.35; // brightness that a window on one side can add or take away (four times as bright, on this scale)
@@ -61,6 +61,7 @@ export class PeopleTracker {
     this.knots = [];
     this.odd = Array.from({ length: count }, () => []); // latest clothing views, if they look like someone else's
     this.worn = []; this.apart = []; // when each slot's clothing last matched, and when it was last well away from everyone
+    this.mixed = Array.from({ length: count }, () => []); // when two people could last have traded places
     this.unsure = new Set(); // slots already reported as unsure
     this.met = null; this.greeted = 0; // when the first head was seen, and in how many whole views since
     this.hold = LIVE; // longer on slow devices, see `paced`
@@ -72,7 +73,9 @@ export class PeopleTracker {
   indices() { return this.slots.map((_, i) => i); }
 
   /** Whether person j may be within this many face sizes of `b` by now, given when they were last seen and how they move. */
-  near(j, b, room, t) { const s = this.slots[j], dt = t - s.t; return gap(s, b) < room + eager(s) * Math.min(SPEED * dt, SURGE / 2 * dt * dt); }
+  near(j, b, room, t) { return gap(this.slots[j], b) < room + this.reach(j, t); }
+  /** How far person i may have moved since they were last seen, in face sizes. */
+  reach(i, t) { const s = this.slots[i], dt = t - s.t; return eager(s) * Math.min(SPEED * dt, SURGE / 2 * dt * dt); }
   strain(i, b, t) {
     const v = strain(this.slots[i], b, t);
     return this.live(i, t) ? v : Math.min(1, v); // someone who left can come back anywhere
@@ -101,6 +104,7 @@ export class PeopleTracker {
     for (const p of others) { if (p.cost >= best.cost + MARGIN) break; const differ = all.filter(i => p.map.get(i) !== best.map.get(i)); if (differ.length) this.tie(differ, t); }
     // Someone reappearing could be anyone close by, anyone who may have come close since they were last seen, or anyone else who is out of view.
     for (const [i, f] of best.map) if (!this.live(i, t)) this.tie([i, ...all.filter(j => j !== i && this.slots[j] && (this.live(j, t) ? this.near(j, boxes[f], 1.5, t) : !best.map.has(j)))], t);
+    for (const i of all) for (const j of all) if (i < j && this.slots[i] && this.slots[j] && this.near(j, this.slots[i], 1 + this.reach(i, t), t)) this.mixed[i][j] = this.mixed[j][i] = t;
     const left = boxes.map((b, f) => ({ b, f })).filter(x => ![...best.map.values()].includes(x.f)).sort((p, q) => q.b.x - p.b.x); // left-most in the mirrored preview first
     // People accounted for: heads in view, plus anyone seen elsewhere a moment ago who cannot be one of them.
     const elsewhere = all.filter(i => out[i].index < 0 && this.fresh(i, t) && !left.some(x => this.strain(i, { ...x.b, size: this.slots[i].size }, t) < Infinity)).length;
@@ -130,10 +134,11 @@ export class PeopleTracker {
     if (knot) { const list = knot.now.get(i) || []; list.push(look); knot.now.set(i, list); return; }
     const rival = this.rival(i, look);
     if (rival === null) { this.odd[i] = []; this.worn[i] = t; this.looks[i].push(look); if (this.looks[i].length > 15) this.looks[i].shift(); return; }
-    // Repeatedly in someone else's clothes: these two may have traded places unnoticed. That needs both to look exchanged,
-    // or the other to be out of view. One alone is more likely covered by a neighbour's arm.
-    this.odd[i].push(look); const other = this.odd[rival].length; if (this.live(rival, t) ? !other || this.odd[i].length + other < 3 : this.odd[i].length < 3) return;
-    this.tie([i, rival], t, { from: Math.min(this.worn[i] ?? t, this.worn[rival] ?? t), clothes: true }); // doubt everything since the clothes last matched
+    // Repeatedly in someone else's clothes: these two may have traded places unnoticed. That needs a moment when they could
+    // have, and both to look exchanged, or the other to be out of view. One alone is more likely covered by a neighbour's arm.
+    this.odd[i].push(look); const other = this.odd[rival].length, matched = Math.min(this.worn[i] ?? t, this.worn[rival] ?? t);
+    if (!(this.mixed[i][rival] >= matched) || (this.live(rival, t) ? !other || this.odd[i].length + other < 3 : this.odd[i].length < 3)) return;
+    this.tie([i, rival], t, { from: matched, clothes: true }); // doubt everything since the clothes last matched
     const { now } = this.knots.find(k => k.members.has(i)); for (const m of [i, rival]) { if (this.odd[m].length) now.set(m, this.odd[m]); this.odd[m] = []; }
   }
   /** The person whose clothes this view shows, if they are clearly not those of slot i. Otherwise null. */
