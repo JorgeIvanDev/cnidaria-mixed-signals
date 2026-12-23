@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   webkit:
-    runs-on: macos-latest
+    runs-on: macos-15 # free more often than macos-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5

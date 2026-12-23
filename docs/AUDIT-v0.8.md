@@ -8,7 +8,7 @@ V0.8 changes how the engine works, not how it looks. This file lists what was wr
 |---|---|---|
 | Unit tests and simulated scans | Node | The maths, the tracker and the timing are right for invented people |
 | The real page with stand-in models | Chromium, WebKit on Linux | Camera, microphone, buttons, fallbacks and reports work |
-| The real page with the **actual** MediaPipe models on drawn people | Chromium and WebKit on Linux; an earlier V0.8 commit once on macOS | The models find small faces, several people and dark pictures as the engine expects |
+| The real page with the **actual** MediaPipe models on drawn people | Chromium on Linux, WebKit on Linux and macOS | The models find small faces, several people and dark pictures as the engine expects |
 | The actual sound model on labelled recordings | Chromium | How many real laughs are found, and how often speech is mistaken for one |
 
 **Not checked:** any real person in front of the camera, and any iPhone. WebKit on a computer is close to Safari but is not Safari on a phone. No confidence limit or laughter threshold has been validated on people.
@@ -21,7 +21,7 @@ V0.8 changes how the engine works, not how it looks. This file lists what was wr
 |---|---|---|---|
 | 1 | V0.7: group scans found no faces when people stood back. The face model shrinks the whole picture, so faces of 100 px and less in a 1280×720 frame are lost | Actual model: four standing people, 4 bodies, 0 faces | Each face gets its own crop, aimed with the body. Found down to 37 px in full scans, 18 px in single pictures |
 | 2 | V0.7: people were mixed up without any warning when they moved past each other | Simulation: 12, 31 and 42% of readings for 2, 3 and 4 restless people | Every way to explain the picture is weighed. In doubt, readings are withheld or marked `unsure` and left out of summaries |
-| 3 | Draft: two people in the same shirts swapped places, and the engine called its wrong answer settled | Actual models on macOS: 20 wrong readings each. What misled it on that machine was not recorded. In simulation, light from one side and a neighbour's bare arm have the same effect: up to 9.6% silently wrong | 0.16% or less on fresh simulated scenes. Brightness counts only beyond what a window explains, clothes must differ clearly, and covered chests are not sampled |
+| 3 | Draft: two people in the same shirts swapped places, and the engine called its wrong answer settled | Actual models on macOS: 20 wrong readings each. Simulation found two causes, light from one side and a neighbour's bare arm covering the chest: up to 9.6% silently wrong. A later macOS recording did show an arm read as clothes | 0.16% or less on fresh simulated scenes. Brightness counts only beyond what a window explains, clothes must differ clearly, and covered chests are not sampled |
 | 4 | V0.7: the head matrix assumes a face in the middle of the picture | Actual model: a frontal face near the edge read as turned 9° | Angles come from the face points, relative to the line to the lens: 0.3° |
 | 5 | V0.7: sound and picture had separate clocks | Read, then measured | Rows carry the time the picture was taken, and sound is read for that same moment. What is left between mouth and sound is measured in every scan with speech and reported, not corrected (table below) |
 | 6 | V0.7: vision ran on the page and competed with everything else | Actual models | It runs in the background where the browser can, and then measures everyone from the same picture. On the page it takes turns. In 30 s, four people got 112 readings each in the background and 49 on the page |
@@ -63,22 +63,22 @@ Readings given to the wrong person without a warning: 0.16% or less at normal sp
 
 Sit side by side with a little space and group scans work well. Walking about costs readings, on purpose: a missing value is better than someone else's.
 
-### Drawn people, actual models (commit a37455e)
+### Drawn people, actual models (engine of commit a37455e)
 
-| | Drawn | Chromium | WebKit on Linux |
-|---|---|---|---|
-| Head tilt, close by | 10° | 9.9° | 9.9° |
-| Head tilt, face 67 / 50 / 37 px wide | 10° | 9.9 / 10.0 / 9.8° | 9.8 / 10.0 / 10.0° |
-| Four people at once, head tilt | 10, -10, 20, -20° | 9.7, -9.7, 20.2, -20.0° | 9.9, -9.9, 19.8, -20.0° |
-| Four people, readings each in 30 s | – | 112 | 49 |
-| Four people, readings on the wrong person | – | 0 | 0 |
-| Mouth opening, face 67 px wide, light / dark | the same | 0.30 / withheld | 0.30 / withheld |
-| Head tilt in the dark, face 67 px wide | 10° | 9.5° | 9.3° |
-| Sound compared with the mouth | together | 17 ms late | 139 ms late |
-| Lost sound | – | none | none |
-| Vision ran | – | in the background | on the page |
+| | Drawn | Chromium | WebKit, macOS | WebKit, Linux |
+|---|---|---|---|---|
+| Head tilt, close by | 10° | 9.9° | 10.0° | 9.9° |
+| Head tilt, face 67 / 50 / 37 px wide | 10° | 9.9 / 10.0 / 9.8° | 9.9 / 10.3 / 9.8° | 9.8 / 10.0 / 10.0° |
+| Four people at once, head tilt | 10, -10, 20, -20° | 9.7, -9.7, 20.2, -20.0° | 9.8, -9.9, 20.2, -19.9° | 9.9, -9.9, 19.8, -20.0° |
+| Four people, readings each in 30 s | – | 112 | 121 | 49 |
+| Readings on the wrong person | 0 | 0 | 0 | 0 |
+| Mouth opening, face 67 px wide, light / dark | the same | 0.30 / withheld | 0.30 / withheld | 0.30 / withheld |
+| Head tilt in the dark, face 67 px wide | 10° | 9.5° | 9.4° | 9.3° |
+| Sound compared with the mouth | together | 17 ms late | 3 ms late | 139 ms late |
+| Lost sound | – | none | none | none |
+| Vision ran | – | in the background | in the background | on the page |
 
-All checks passed in both. WebKit on macOS ran once, on commit dcf918c: vision in the background, four people with 107-109 readings each, and sound within 20 ms of the mouth. That run also exposed weakness 3. No macOS machine has been free since, so the final version has not run there.
+All 36 checks passed in each. The scene that failed on macOS (weakness 3) was run five times there after the fix, with no reading on the wrong person. macOS machines are often unavailable, so that run may be missing for later commits.
 
 ## For the dashboard
 
