@@ -61,7 +61,7 @@ export function measureFace(landmarks, width, height, blendshapes = [], matrix =
   const baseWhy = inside / landmarks.length < 0.95 ? 'face partly out of frame' : 'face too small';
   // Grain hides fine detail first on small faces. On dark drawings of 67 px and less the real model halved the iris
   // offset, shrank mouth openings and spread turn and nod by 3-5 degrees, while head tilt stayed within one degree.
-  const detail = finite(clarity) ? ramp(clarity * span / 40, 2.2, 6) : 1, grain = finite(clarity) ? 0.6 + 0.4 * ramp(clarity, 2, 7) : 1, dim = detail < 0.6;
+  const detail = finite(clarity) ? ramp(clarity * span / 40, 3, 6.5) : 1, grain = finite(clarity) ? 0.6 + 0.4 * ramp(clarity, 2, 7) : 1, dim = detail < 0.6;
 
   const check = orientationFromMatrix(matrix), o = orientationFromLandmarks(P);
   // Two readings of the same landmarks that disagree strongly mean the fit is poor.

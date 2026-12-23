@@ -60,7 +60,7 @@ test('eyes of 15 px are measured with moderate confidence, 11 px are not', () =>
 test('grainy pictures: fine detail of small faces is withheld with a reason, head tilt is kept', () => {
   const at = (scale, clarity) => measureFace(face({ scale, roll: 12, gazeX: 0.1 }), 640, 480, shapes(), null, false, clarity), far = at(5.8, 2.6), fine = at(5.8, 12), near5 = at(14, 3.2);
   for (const k of ['mouthOpen', 'smile', 'jaw', 'irisOffset', 'eyeOpen']) { assert.equal(far.values[k], undefined, k); assert.ok(['too dark or grainy', 'eyes too small'].includes(far.why[k]), k + ': ' + far.why[k]); }
-  near(far.values.headTilt, 12, 0.5); assert.ok(far.q.headTilt > 0.6 && far.q.headTilt < fine.q.headTilt); assert.equal(far.why.headPitch, 'too dark or grainy', 'nod is the angle that grain shifts most');
+  near(far.values.headTilt, 12, 0.5); assert.ok(far.q.headTilt > 0.5 && far.q.headTilt < fine.q.headTilt); assert.equal(far.why.headPitch, 'too dark or grainy', 'nod is the angle that grain shifts most');
   assert.deepEqual(fine.q, at(5.8, null).q, 'a clear picture changes nothing'); assert.ok(near5.q.mouthOpen > 0.95 && near5.q.irisOffset > 0.5 && near5.q.irisOffset < 0.8, 'a large face survives grain');
 });
 test('missing face or blendshapes are explained per metric', () => {
