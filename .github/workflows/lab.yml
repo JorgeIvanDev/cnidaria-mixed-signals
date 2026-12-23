@@ -1,5 +1,6 @@
 name: real-model lab
 # Runs the actual MediaPipe models on drawn people and generated sound, in Chromium and in WebKit (Safari's engine).
+# macOS has its own workflow, because those machines are often unavailable.
 on:
   push:
     branches: ['claude/**']
@@ -18,7 +19,6 @@ jobs:
         include:
           - { os: ubuntu-latest, engine: chromium }
           - { os: ubuntu-latest, engine: webkit }
-          - { os: macos-latest, engine: webkit } # closest to Safari, but these machines are often unavailable
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:

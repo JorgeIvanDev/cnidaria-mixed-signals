@@ -38,7 +38,7 @@ PHONE = dict(viewport={'width': 390, 'height': 844}, device_scale_factor=2, has_
 # Software WebGL for the models, and ordinary software drawing for everything else.
 FLAGS = cli.args.split() if cli.args is not None else ['--enable-unsafe-swiftshader']
 
-def open_page(people, mock=None, init='', offline=False, size=(1280, 720), freeze=None, dark=None, **ctx):
+def open_page(people, mock=None, init='', offline=False, size=(1280, 720), freeze=None, dark=None, needs_gl=False, **ctx):
     c = browser.new_context(accept_downloads=True, **ctx); page = c.new_page(); pages.append(page); page.errs = []; page.external = []
     page.on('pageerror', lambda e: page.errs.append(str(e)))
     c.on('request', lambda r: page.external.append(r) if not r.url.startswith((BASE, 'blob:', 'data:')) else None)
@@ -49,6 +49,8 @@ def open_page(people, mock=None, init='', offline=False, size=(1280, 720), freez
     if not REAL:
         body = MOCK.replace('BASE', BASE).replace('CONFIG', json.dumps(mock or {}))
         c.route('https://**/*', lambda r: r.abort() if offline else r.fulfill(body=body, content_type='text/javascript', headers={'access-control-allow-origin': '*'}))
+        # The mock models draw nothing, so background vision can be tested even in WebKit on Linux, which has no WebGL in workers.
+        if not needs_gl: c.route('**/vision-core.js', lambda r: r.fulfill(body=(ROOT / 'src/vision-core.js').read_text().replace('    needWebGL();\n', ''), content_type='text/javascript'))
     page.goto(BASE + '/src/index.html'); return page
 def start(page, mode=None, people=1):
     if mode: page.click('#' + mode)
@@ -194,7 +196,7 @@ def model_trouble():
     check('worker that cannot run the models falls back', r['capture'].get('vision') == 'main' and metric(r['people'][0], 'headTilt')['n'] > 10, r['capture'])
     # No WebGL in workers (iOS 16): the page takes over without the worker fetching the models first. None at all (Lockdown Mode): said plainly.
     NO_GL = 'const g=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(k,...a){return /webgl/.test(k)?null:g.call(this,k,...a)}'
-    page = open_page([{'x': 0.5}], init=NO_GL + ';delete window.OffscreenCanvas'); r = scan(page, 2.5); page.context.close()
+    page = open_page([{'x': 0.5}], init=NO_GL + ';delete window.OffscreenCanvas', needs_gl=True); r = scan(page, 2.5); page.context.close()
     check('no WebGL at all: said plainly, sound still measured', r['states']['face'] == 'FAILED' and any('WebGL 2 is not available' in x for x in r['errors']) and any('db' in x for x in r['rows']) and len(page.external) <= 3, (r['errors'], len(page.external)))
     page = open_page([{'x': 0.5}], offline=True); r = scan(page, 2.5); page.context.close()
     check('no models: failures reported, no invented values', set(r['states'].values()) == {'FAILED'} and all('smile' not in x and x['why']['smile'] == 'model unavailable' for x in r['rows']) and any('db' in x for x in r['rows']))
