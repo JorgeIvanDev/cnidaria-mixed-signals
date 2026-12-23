@@ -1,0 +1,25 @@
+"""Real-model audio benchmark on public labelled clips. Downloads ESC-50 (CC BY-NC) and Mini LibriSpeech (CC BY) to a
+temporary folder; nothing is committed or redistributed. Prints one CSV line per window."""
+import csv, functools, http.server, io, json, pathlib, shutil, subprocess, tarfile, tempfile, threading, urllib.request
+from playwright.sync_api import sync_playwright
+ROOT = pathlib.Path(__file__).resolve().parents[2]; site = pathlib.Path(tempfile.mkdtemp()); shutil.copytree(ROOT / 'src', site, dirs_exist_ok=True); bench = site / 'bench'; bench.mkdir()
+get = lambda u: urllib.request.urlopen(u, timeout=300).read(); ESC = 'https://raw.githubusercontent.com/karolpiczak/ESC-50/master/'
+want = {'laughing': 40, 'coughing': 15, 'sneezing': 15, 'breathing': 15, 'crying_baby': 15, 'clapping': 10, 'footsteps': 10, 'dog': 10, 'hen': 10, 'crow': 10, 'door_wood_knock': 10, 'keyboard_typing': 10}; seen = {}; index = []
+def add(raw, suffix, label, fold):
+    n = f'{len(index)}.wav'; src = site / ('t' + suffix); src.write_bytes(raw); subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', src, '-ac', '1', '-ar', '16000', '-t', '7', '-map_metadata', '-1', '-fflags', '+bitexact', '-c:a', 'pcm_s16le', bench / n], check=True); index.append({'file': n, 'label': label, 'fold': fold})
+for r in csv.DictReader(io.StringIO(get(ESC + 'meta/esc50.csv').decode())):
+    c = r['category']
+    if seen.get(c, 0) < want.get(c, 0): seen[c] = seen.get(c, 0) + 1; add(get(ESC + 'audio/' + r['filename']), '.wav', c, int(r['fold']))
+speakers = {}
+with tarfile.open(fileobj=io.BytesIO(get('https://www.openslr.org/resources/31/dev-clean-2.tar.gz'))) as t:
+    for m in t:
+        if m.name.endswith('.flac'):
+            who = m.name.split('/')[-3]
+            if speakers.get(who, 0) < 3: speakers[who] = speakers.get(who, 0) + 1; add(t.extractfile(m).read(), '.flac', 'speech', 1 + sorted(speakers).index(who) % 5 if False else 1 + int(who) % 5)
+(bench / 'index.json').write_text(json.dumps(index)); print('clips', len(index), 'speakers', len(speakers))
+class Q(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a): pass
+s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Q, directory=str(site))); threading.Thread(target=s.serve_forever, daemon=True).start()
+with sync_playwright() as p:
+    page = p.chromium.launch(args=['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']).new_page(); page.goto(f'http://127.0.0.1:{s.server_port}/lab/bench.html')
+    page.wait_for_function("document.getElementById('state').textContent!=='Running'", timeout=1200000); print(page.text_content('#state')); print(page.text_content('#out'))
