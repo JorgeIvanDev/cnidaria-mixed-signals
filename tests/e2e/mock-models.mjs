@@ -12,7 +12,7 @@ function heads(image, least) {
   B.forEach((b, k) => { const u = (b.x1 - b.x0) / 113; if (b.n < 25 || u * 96 < least * w) return; const r = ROLL[k] * Math.PI / 180, x = (b.x0 + b.x1) / 2 - 18 * u * Math.sin(r), y = b.y0 + 78 * u; let m = 0; for (let q = 10 * u; q < 60 * u; q++) { const i = (Math.round(y + q * Math.cos(r)) * w + Math.round(x - q * Math.sin(r))) * 4; if (d[i] < 95 && d[i] > 35 && d[i + 1] < 40 && d[i + 2] < 45) m++; } out.push({ k, x, y, u, open: m / (u * 34), w, h }); });
   return out.sort(() => Math.random() - 0.5);
 }
-export const FilesetResolver = { forAudioTasks: async () => ({}), forVisionTasks: async () => ({}) };
+export const FilesetResolver = { forAudioTasks: async () => ({}), forVisionTasks: async () => { await new Promise(r => setTimeout(r, cfg.loadMs || 0)); return {}; } };
 export class AudioClassifier {
   static async createFromOptions() { window.__created = (window.__created || 0) + 1; return new this(); }
   classify(x) {

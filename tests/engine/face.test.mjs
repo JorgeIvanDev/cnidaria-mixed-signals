@@ -50,7 +50,7 @@ test('confidence falls with turn, distance and cropping', () => {
   const q = o => measureFace(face(o), 640, 480, shapes()).q;
   assert.ok(q({}).mouthOpen > 0.9); assert.ok(q({ yaw: 48 }).mouthOpen < 0.7);
   assert.equal(measureFace(face({ yaw: 62 }), 640, 480, shapes()).why.mouthOpen, 'head turned too far');
-  assert.equal(measureFace(face({ scale: 1.8 }), 640, 480, shapes()).why.headTilt, 'face too small');
+  assert.equal(measureFace(face({ scale: 1.3 }), 640, 480, shapes()).why.headTilt, 'face too small');
   assert.equal(measureFace(face({ cx: 0 }), 640, 480, shapes()).why.headTilt, 'face partly out of frame');
 });
 test('missing face or blendshapes are explained per metric', () => {

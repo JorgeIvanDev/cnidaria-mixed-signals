@@ -18,7 +18,7 @@ const VERSION = '0.8.0-engine';
 const AUDIO_RUNTIME = '0.10.22-rc.20250304';
 const AUDIO_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@' + AUDIO_RUNTIME;
 const MODELS = 'https://storage.googleapis.com/mediapipe-models/';
-const CALIBRATION_SECONDS = 5, ROW_INTERVAL = 0.1, FRESH_SECONDS = 0.8, SWEEP_SECONDS = 1;
+const CALIBRATION_SECONDS = 5, ROW_INTERVAL = 0.1, FRESH_SECONDS = 0.8, SWEEP_SECONDS = 1, MODEL_WAIT = 90000;
 // Mesh lines for the overlay only, as landmark index pairs.
 const BODY_LINES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [29, 31], [28, 30], [30, 32]];
 
@@ -126,6 +126,7 @@ async function createAudio() {
 /** Loads are shared between scans, so stopping during a download does not waste it. */
 async function loadModels(id) {
   setState('audio', 'LOADING'); setState('face', 'LOADING'); setState('pose', 'LOADING');
+  s.loading = 'sound model';
   try {
     if (!models.audio) await (loadingAudio ||= createAudio().finally(() => { loadingAudio = null; }));
     if (id !== token) return;
@@ -133,7 +134,7 @@ async function loadModels(id) {
   } catch (e) { if (id !== token) return; setState('audio', 'FAILED'); fail('Audio initialization', e); }
   let r; const n = s.people.length;
   // One load at a time: a second scan started during a download waits for it instead of racing it.
-  try { r = await (loadingVision = loadingVision.catch(() => {}).then(() => models.vision.init(n))); } catch (e) { r = { errors: { face: e, pose: e } }; }
+  try { r = await (loadingVision = loadingVision.catch(() => {}).then(() => models.vision.init(n, stage => { if (id === token) s.loading = stage; }))); } catch (e) { r = { errors: { face: e, pose: e } }; }
   if (id !== token) return;
   for (const k of ['face', 'pose']) if (r[k]) setState(k, 'READY'); else { setState(k, 'FAILED'); fail(k + ' initialization', r.errors[k] || 'unavailable'); }
   if (r.mesh?.length) models.mesh = r.mesh;
@@ -175,9 +176,13 @@ async function start() {
     await connectAudio(me, id); if (id !== token) return;
     log(`Camera ${video.videoWidth} × ${video.videoHeight} · mic ${me.ac.sampleRate} Hz`);
     if (me.settings.autoGainControl || me.settings.noiseSuppression) log('Browser kept voice processing on: loudness is not comparable between sessions.');
-    status('Loading audio and vision models…');
-    let timer; await Promise.race([loadModels(id), new Promise(r => { timer = setTimeout(r, 25000); })]); clearTimeout(timer);
+    // The baseline is measured in the first seconds, so the clock must not start before the models can see.
+    const began = performance.now(), told = () => { if (id === token) status(`Loading ${me.loading || 'models'}… ${Math.round((performance.now() - began) / 1000)} s`); }, ticker = setInterval(told, 1000);
+    let timer; told();
+    try { await Promise.race([loadModels(id), new Promise(r => { timer = setTimeout(r, MODEL_WAIT); })]); } finally { clearTimeout(timer); clearInterval(ticker); }
     if (id !== token) return;
+    me.settings.loadSeconds = Math.round((performance.now() - began) / 100) / 10;
+    for (const k of ['audio', 'face', 'pose']) if (states[k] === 'LOADING') log(k + ' model is still loading; it will join the scan when ready');
     pending = false; active = true; me.startedAt = performance.now(); $('hud').textContent = 'LIVE / LOCAL'; status('Scan active.');
     controls(); watchFrames(id); keepAwake(id); me.raf = requestAnimationFrame(tick);
   } catch (e) { if (id === token) { fail('Startup', e); stop('Unable to start'); } }

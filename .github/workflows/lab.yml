@@ -1,4 +1,5 @@
 name: real-model lab
+# Runs the actual MediaPipe models on drawn people and generated sound, in Chromium and in WebKit (Safari's engine).
 on:
   push:
     branches: ['claude/**']
@@ -6,6 +7,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: lab-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   lab:
     strategy:
@@ -13,17 +17,20 @@ jobs:
       matrix:
         include:
           - { os: ubuntu-latest, engine: chromium }
-          - { os: macos-latest, engine: webkit }
+          - { os: ubuntu-latest, engine: webkit }
+          - { os: macos-latest, engine: webkit } # closest to Safari, but these machines are often unavailable
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with: { python-version: '3.12' }
       - run: pip install playwright && python -m playwright install --with-deps ${{ matrix.engine }}
-      - run: python tests/e2e/lab.py ${{ matrix.engine }}
-      - run: python tests/e2e/smoke.py --real --engine ${{ matrix.engine }} --shots lab-shots
+      - name: models
+        run: python tests/e2e/lab.py ${{ matrix.engine }}
+      - name: app
         if: always()
+        run: python tests/e2e/smoke.py --real --engine ${{ matrix.engine }} --shots lab-shots
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: 'lab-${{ matrix.engine }}', path: 'lab-*' }
+        with: { name: 'lab-${{ matrix.os }}-${{ matrix.engine }}', path: 'lab-*' }
