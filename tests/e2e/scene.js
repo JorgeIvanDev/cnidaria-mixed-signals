@@ -13,7 +13,7 @@ function darken(g, x, y, size) {
   const n = Math.round(size), a = Math.max(0, Math.round(x - n / 2)), b = Math.max(0, Math.round(y - n / 2)), d = g.getImageData(a, b, n, n); let k = Math.floor(Math.random() * 65536);
   for (let i = 0; i < d.data.length; i += 4) for (let c = 0; c < 3; c++) d.data[i + c] = d.data[i + c] * 0.3 + NOISE[k++ & 65535]; g.putImageData(d, a, b);
 }
-const fake = async want => {
+export const camera = async want => {
   window.__asked = want; const W = cfg.w || 1280, H = cfg.h || 720, c = Object.assign(document.createElement('canvas'), { width: W, height: H }), g = c.getContext('2d', { willReadFrequently: !!cfg.dark });
   const paint = () => { const t = clock(); scene(g, W, H); cfg.people.forEach((p, i) => { if (t < (p.from || 0) || t >= (p.until ?? 1e9)) return; const laugh = p.laughs && t > 16 && t < 24, h = p.h || 460; drawPerson(g, { x: place(p, t) * W, y: (p.y ?? 0.2) * H, h, hair: HAIR[i], roll: ROLL[i], shirt: p.shirt, mouth: laugh ? 0.9 : p.talks && speaking(t) ? 0.7 : p.mouth ?? 0.05, lid: 1 }); if (cfg.dark && t >= cfg.dark) darken(g, place(p, t) * W, (p.y ?? 0.2) * H, 0.5 * h); }); };
   // A flickering corner stands in for sensor noise: every new picture of a real camera differs a little.
@@ -26,5 +26,3 @@ const fake = async want => {
   setInterval(() => { const t = clock(); gate.gain.setTargetAtTime(cfg.people.some(p => p.talks) && speaking(t) ? 0.6 : 0, A.currentTime, 0.01); }, 15);
   stream.addTrack(out.stream.getAudioTracks()[0]); return stream;
 };
-// On the prototype: WebKit can discard an override set on navigator.mediaDevices itself, and then asks for a real camera.
-Object.defineProperty(MediaDevices.prototype, 'getUserMedia', { value: fake, configurable: true });

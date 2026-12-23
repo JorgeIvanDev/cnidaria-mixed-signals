@@ -42,11 +42,14 @@ def open_page(people, mock=None, init='', offline=False, size=(1280, 720), freez
     c = browser.new_context(accept_downloads=True, **ctx); page = c.new_page(); pages.append(page); page.errs = []; page.external = []
     page.on('pageerror', lambda e: page.errs.append(str(e)))
     c.on('request', lambda r: page.external.append(r) if not r.url.startswith((BASE, 'blob:', 'data:')) else None)
+    # The whole mediaDevices object is replaced before the page runs. WebKit can drop properties added to the real one,
+    # and then the app asks for a real camera.
+    page.add_init_script(f'{{const d={{getUserMedia:w=>import("{BASE}/tests/e2e/scene.js").then(m=>m.camera(w))}};window.__devices=d;Object.defineProperty(Navigator.prototype,"mediaDevices",{{get:()=>d,configurable:true}})}}')
     page.add_init_script(f'window.__scene={json.dumps({"people": people, "w": size[0], "h": size[1], "freeze": freeze, "dark": dark})};{init};window.__ev={{}};for(const n of ["row","audio","calibration","state"])document.addEventListener("ms:"+n,()=>__ev[n]=(__ev[n]||0)+1)')
     if not REAL:
         body = MOCK.replace('BASE', BASE).replace('CONFIG', json.dumps(mock or {}))
         c.route('https://**/*', lambda r: r.abort() if offline else r.fulfill(body=body, content_type='text/javascript', headers={'access-control-allow-origin': '*'}))
-    page.goto(BASE + '/src/index.html'); page.evaluate(f"import('{BASE}/tests/e2e/scene.js')"); return page
+    page.goto(BASE + '/src/index.html'); return page
 def start(page, mode=None, people=1):
     if mode: page.click('#' + mode)
     if people > 1: page.click(f'#peopleCount button:nth-child({people})')
@@ -55,7 +58,9 @@ def start(page, mode=None, people=1):
         page.check('#consent' + (str(i) if i > 1 else ''))
     # The scene's clock starts with the scan, so scripted events happen at known scan times.
     page.evaluate("window.__t0=0;new MutationObserver((_,o)=>{if(document.getElementById('status').textContent==='Scan active.'){window.__t0=performance.now();o.disconnect()}}).observe(document.getElementById('status'),{childList:true,characterData:true,subtree:true})")
-    began = time.time(); page.click('#start'); page.wait_for_function('window.__t0>0', timeout=120000); page.loaded = round(time.time() - began, 1)
+    began = time.time(); page.click('#start'); page.wait_for_function("window.__t0>0||document.getElementById('status').textContent.startsWith('Unable')", timeout=120000)
+    if not page.evaluate('window.__t0>0'): raise Exception('the scan did not start: ' + page.text_content('#log') + ' · fake camera asked: ' + str(page.evaluate('!!window.__asked')) + ' · in place: ' + str(page.evaluate('navigator.mediaDevices===window.__devices')))
+    page.loaded = round(time.time() - began, 1)
 def export(page):
     with page.expect_download() as d: page.click('#export')
     return json.loads(pathlib.Path(d.value.path()).read_text())
@@ -202,7 +207,7 @@ with sync_playwright() as p:
         if (cli.only and name not in cli.only.split(',')) or only == ('mock' if REAL else 'real'): continue
         try: run()
         except Exception as e:
-            check(f'scenario "{name}" ran to the end', False, str(e).splitlines()[0][:200])
+            check(f'scenario "{name}" ran to the end', False, str(e).splitlines()[0][:400])
             try: print('      app log:', pages[-1].text_content('#log').replace('\n', ' | ')[:900], '· status:', pages[-1].text_content('#status'), pages[-1].errs[:3])
             except Exception: pass
         for page in pages:
