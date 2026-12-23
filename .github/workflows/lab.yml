@@ -2,7 +2,7 @@ name: real-model lab
 on:
   push:
     branches: ['claude/**']
-    paths: ['src/lab/**', 'src/lab.html', 'src/engine/**', 'tests/e2e/lab.py', '.github/workflows/lab.yml']
+    paths: ['src/**', 'tests/e2e/**', '.github/workflows/lab.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,13 +15,15 @@ jobs:
           - { os: ubuntu-latest, engine: chromium }
           - { os: macos-latest, engine: webkit }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
       - run: pip install playwright && python -m playwright install --with-deps ${{ matrix.engine }}
       - run: python tests/e2e/lab.py ${{ matrix.engine }}
+      - run: python tests/e2e/smoke.py --real --engine ${{ matrix.engine }} --shots lab-shots
+        if: always()
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'lab-${{ matrix.engine }}', path: 'lab-*' }

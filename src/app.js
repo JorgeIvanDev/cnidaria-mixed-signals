@@ -2,20 +2,25 @@
 // Dashboards should listen for the ms:* events below rather than edit this file.
 import { METRICS, Reading, summarise } from './engine/measurement.js';
 import { measureFace } from './engine/face.js';
-import { measurePose, PersonGuard, samePerson } from './engine/pose.js';
-import { AudioPipeline, PitchTracker, level, readScores, rhythm } from './engine/audio.js';
-import { compare, corroborateGroup, detectEvents, effectiveThreshold, phaseAt, phaseOf } from './engine/laughter.js';
-import { MAX_PEOPLE, PeopleTracker, matchBodies } from './engine/people.js';
+import { measurePose, PersonGuard } from './engine/pose.js';
+import { AudioPipeline, PitchTracker, level, readScores } from './engine/audio.js';
+import { compare, corroborateGroup, DEFAULT_THRESHOLD, detectEvents, effectiveThreshold, isHit, phaseAt, phaseOf } from './engine/laughter.js';
+import { MAX_PEOPLE, PeopleTracker } from './engine/people.js';
+import { cropFor, faceBox, fromCrop, headBox, tiles as frameTiles } from './engine/roi.js';
+import { AudioHistory, estimateLag, frameTime, JumpGuard, LevelCurve } from './engine/sync.js';
+import { denoise, noiseProfile } from './engine/denoise.js';
+import { Vision, VISION_RUNTIME } from './vision.js';
 import { Calibrator } from './engine/calibration.js';
 import { Scheduler } from './engine/scheduler.js';
-import { LandmarkSmoother, OneEuro, finite } from './engine/math.js';
+import { LandmarkSmoother, OneEuro, finite, median } from './engine/math.js';
 
-const VERSION = '0.7.1-engine';
-const AUDIO_RUNTIME = '0.10.22-rc.20250304', VISION_RUNTIME = '0.10.21';
+const VERSION = '0.8.0-engine';
+const AUDIO_RUNTIME = '0.10.22-rc.20250304';
 const AUDIO_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@' + AUDIO_RUNTIME;
-const VISION_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + VISION_RUNTIME;
 const MODELS = 'https://storage.googleapis.com/mediapipe-models/';
-const CALIBRATION_SECONDS = 5, ROW_INTERVAL = 0.1, FRESH_SECONDS = 0.8;
+const CALIBRATION_SECONDS = 5, ROW_INTERVAL = 0.1, FRESH_SECONDS = 0.8, SWEEP_SECONDS = 1;
+// Mesh lines for the overlay only, as landmark index pairs.
+const BODY_LINES = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24], [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [29, 31], [28, 30], [30, 32]];
 
 const $ = id => document.getElementById(id);
 const video = $('v'), overlay = $('overlay'), ctx = overlay.getContext('2d'), plot = $('plot'), g = plot.getContext('2d');
@@ -26,21 +31,22 @@ const withTimeout = (promise, ms, message) => { let id; return Promise.race([pro
 // `token` invalidates every async continuation from an earlier start().
 let mode = 30, count = 1, chosen = 0, token = 0, active = false, pending = false, finished = false, s = null;
 // Models outlive a scan: reloading them on every start is slow and grows WebAssembly memory on phones.
-const models = { audio: null, face: null, pose: null, faceLines: [], poseLines: [], capacity: 2 };
-let loadingAudio = null, loadingVision = null;
+const models = { audio: null, vision: new Vision(), mesh: [] };
+let loadingAudio = null, loadingVision = Promise.resolve();
 const states = { face: 'OFF', pose: 'OFF', audio: 'OFF' };
 
 const newPerson = () => ({
   rows: [], calibrator: new Calibrator({ to: CALIBRATION_SECONDS }), late: false, restarts: 0, unclear: 0,
   smoother: new LandmarkSmoother(), smooth: {}, display: {}, seen: {}, face: null, pose: null, reading: new Reading(),
+  jumps: new JumpGuard(), faceAt: null, tried: -1, misses: 0, isUnclear: false, mixUps: [], mouth: [],
 });
 const newSession = () => ({
   people: Array.from({ length: count }, newPerson), tracker: new PeopleTracker(count),
   mode, startedAt: 0, complete: false, rows: [], windows: [], marks: [], logs: [], errors: [],
-  stream: null, ac: null, nodes: [], analyser: null, buffer: null, pipeline: null, pitch: null, settings: {},
+  stream: null, ac: null, nodes: [], history: null, level: null, noise: null, quiet: [], waiting: [], pipeline: null, pitch: null, settings: {},
   blocks: 0, peak: null, clippedBlocks: 0, silentBlocks: 0, preflight: false, audioFailures: 0,
   scheduler: new Scheduler(), guard: new PersonGuard(),
-  frames: { camera: 0, face: 0, faceValid: 0, pose: 0, poseValid: 0 }, frameReady: false, lastVideoTime: -1,
+  frames: { camera: 0, face: 0, faceValid: 0, pose: 0, poseValid: 0 }, frameReady: false, frameAt: 0, clockSource: null, lastVideoTime: -1, swept: -9, tile: 0, visionDelay: [],
   lastRow: -1, lastUi: -1, raf: 0, vfc: 0, wake: null, interrupted: { video: false, audio: false },
 });
 s = newSession();
@@ -117,23 +123,6 @@ async function createAudio() {
   if (check.score === null) { c.close(); throw Error('Model reports no laughter categories'); }
   models.audio = c;
 }
-async function createVision() {
-  if (!models.face && !models.pose) models.capacity = 2;
-  const m = await import(VISION_CDN + '/+esm'), files = await m.FilesetResolver.forVisionTasks(VISION_CDN + '/wasm');
-  const wanted = [
-    ['face', () => m.FaceLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: MODELS + 'face_landmarker/face_landmarker/float16/1/face_landmarker.task' }, runningMode: 'VIDEO', numFaces: models.capacity, outputFaceBlendshapes: true, outputFacialTransformationMatrixes: true })],
-    ['pose', () => m.PoseLandmarker.createFromOptions(files, { baseOptions: { modelAssetPath: MODELS + 'pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task' }, runningMode: 'VIDEO', numPoses: models.capacity })],
-  ].filter(([k]) => !models[k]);
-  const r = await Promise.allSettled(wanted.map(([, make]) => make())), errors = {};
-  r.forEach((x, i) => { const k = wanted[i][0]; if (x.status === 'fulfilled') models[k] = x.value; else errors[k] = x.reason; });
-  models.faceLines = m.FaceLandmarker.FACE_LANDMARKS_TESSELATION || []; models.poseLines = m.PoseLandmarker.POSE_CONNECTIONS || [];
-  return errors;
-}
-/** Look for one person more than agreed, so an extra person can be noticed. */
-async function setCapacity(n) {
-  if (models.capacity === n) return;
-  await models.face?.setOptions({ numFaces: n }); await models.pose?.setOptions({ numPoses: n }); models.capacity = n;
-}
 /** Loads are shared between scans, so stopping during a download does not waste it. */
 async function loadModels(id) {
   setState('audio', 'LOADING'); setState('face', 'LOADING'); setState('pose', 'LOADING');
@@ -142,16 +131,15 @@ async function loadModels(id) {
     if (id !== token) return;
     s.preflight = true; setState('audio', 'READY'); log('Audio model ready · ' + AUDIO_RUNTIME);
   } catch (e) { if (id !== token) return; setState('audio', 'FAILED'); fail('Audio initialization', e); }
-  let errors = {};
-  try { if (!models.face || !models.pose) errors = await (loadingVision ||= createVision().finally(() => { loadingVision = null; })); }
-  catch (e) { errors = { face: e, pose: e }; }
+  let r; const n = s.people.length;
+  // One load at a time: a second scan started during a download waits for it instead of racing it.
+  try { r = await (loadingVision = loadingVision.catch(() => {}).then(() => models.vision.init(n))); } catch (e) { r = { errors: { face: e, pose: e } }; }
   if (id !== token) return;
-  try { await setCapacity(s.people.length + 1); }
-  catch (e) { models.capacity = 0; for (const k of ['face', 'pose']) { try { models[k]?.close(); } catch { /* already closed */ } models[k] = null; errors[k] = e; } }
-  if (id !== token) return;
-  for (const k of ['face', 'pose']) if (models[k]) { setState(k, 'READY'); log(k + ' model ready'); } else { setState(k, 'FAILED'); fail(k + ' initialization', errors[k]); }
+  for (const k of ['face', 'pose']) if (r[k]) setState(k, 'READY'); else { setState(k, 'FAILED'); fail(k + ' initialization', r.errors[k] || 'unavailable'); }
+  if (r.mesh?.length) models.mesh = r.mesh;
+  s.settings.vision = models.vision.where; log('Vision runs ' + (models.vision.where === 'worker' ? 'in the background' : 'on the main thread' + (models.vision.reason ? ' (' + models.vision.reason + ')' : '')));
 }
-function closeModels() { for (const k of ['audio', 'face', 'pose']) { try { models[k]?.close(); } catch { /* already closed */ } models[k] = null; } }
+function closeModels() { try { models.audio?.close(); } catch { /* already closed */ } models.audio = null; models.vision.close(); }
 
 // ---- Capture ---------------------------------------------------------------------------------------------
 async function start() {
@@ -162,7 +150,7 @@ async function start() {
     me.ac = new AC(); me.ac.resume().catch(() => {}); // must begin inside the tap for iOS
     // Voice processing would suppress laughter as noise and rescale loudness, so ask for the raw microphone.
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'user', ...(me.people.length > 1 ? { width: { ideal: 1280 }, height: { ideal: 720 } } : { width: { ideal: 640 }, height: { ideal: 480 } }), frameRate: { ideal: 30 } },
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     });
     if (id !== token) { stream.getTracks().forEach(t => t.stop()); return; }
@@ -196,9 +184,9 @@ async function start() {
 }
 
 async function connectAudio(me, id) {
-  const ac = me.ac, src = ac.createMediaStreamSource(me.stream), an = ac.createAnalyser(), mute = ac.createGain();
-  an.fftSize = 4096; mute.gain.value = 0; src.connect(an); mute.connect(ac.destination);
-  me.analyser = an; me.buffer = new Float32Array(an.fftSize); me.pitch = new PitchTracker(ac.sampleRate); me.nodes.push(src, an, mute);
+  const ac = me.ac, src = ac.createMediaStreamSource(me.stream), mute = ac.createGain();
+  mute.gain.value = 0; mute.connect(ac.destination);
+  me.pitch = new PitchTracker(ac.sampleRate); me.history = new AudioHistory(ac.sampleRate); me.level = new LevelCurve(ac.sampleRate); me.nodes.push(src, mute);
   const receive = (samples, frame) => { if (active && id === token) onAudio(samples, frame); };
   try {
     if (!ac.audioWorklet) throw Error('not supported');
@@ -225,30 +213,40 @@ function onAudio(samples, frame) {
   if (L.db === null) s.silentBlocks++; else { s.peak = Math.max(s.peak ?? -100, L.db); if (L.clipped > 0.001) s.clippedBlocks++; }
   s.pipeline ||= new AudioPipeline(s.ac.sampleRate);
   const ready = s.pipeline.push(samples, frame, time());
+  const from = frame / s.ac.sampleRate + s.pipeline.offset; s.history.push(samples, from); s.level.push(samples, from);
   if (states.audio !== 'READY' || !models.audio) return;
   // After a stall several windows can arrive together; classify the newest and leave the rest unmeasured.
   if (ready.length > 2) { s.skipped = (s.skipped || 0) + ready.length - 2; ready.splice(0, ready.length - 2); }
   for (const w of ready) {
     if (w.start < -0.05 || w.end > s.mode + 0.05 || level(w.samples).db === null) continue;
     try {
-      const r = readScores(models.audio.classify(w.samples, 16000)); s.audioFailures = 0;
+      if (!s.noise && !s.quiet.done && w.start >= CALIBRATION_SECONDS) learnNoise();
+      const r = readScores(models.audio.classify(s.noise ? denoise(w.samples, s.noise) : w.samples, 16000)); s.audioFailures = 0;
       if (!r) continue;
-      const row = { ...r, start: Math.max(0, w.start), end: w.end, rhythm: rhythm(w.samples), phase: s.mode === 30 ? phaseOf(Math.max(0, w.start), w.end) : null };
+      if (w.end <= CALIBRATION_SECONDS) s.quiet.push({ samples: w.samples, db: level(w.samples).db, voice: Math.max(r.speech || 0, r.score || 0) });
+      const row = { ...r, start: Math.max(0, w.start), end: w.end, cleaned: !!s.noise, phase: s.mode === 30 ? phaseOf(Math.max(0, w.start), w.end) : null };
       s.windows.push(row); $('score').textContent = r.score === null ? '—' : r.score.toFixed(3); $('top').textContent = r.top; emit('audio', row);
     } catch (e) { fail('Audio inference', e); if (++s.audioFailures >= 3) { setState('audio', 'FAILED'); return; } }
   }
 }
 
+/** Learns the room's steady noise from the quietest voice-free part of the opening seconds. */
+function learnNoise() {
+  const calm = s.quiet.filter(q => q.voice < 0.2), low = Math.min(...calm.map(q => q.db)), use = calm.filter(q => q.db < low + 6);
+  if (use.length >= 2) s.noise = noiseProfile(use.map(q => q.samples));
+  log(s.noise ? `Room noise learned at ${low.toFixed(0)} dBFS` : 'Room noise not learned: the opening seconds were not quiet'); s.quiet = Object.assign([], { done: true });
+}
+
 /** Counts real camera frames. V0.5 counted one frame many times. */
 function watchFrames(id) {
   if (!video.requestVideoFrameCallback) return;
-  const next = () => { if (id !== token) return; s.frames.camera++; s.frameReady = true; s.vfc = video.requestVideoFrameCallback(next); };
+  const next = (now, meta) => { if (id !== token) return; const f = frameTime(meta, performance.now()); s.frameAt = f.at; s.clockSource = f.source; s.frames.camera++; s.frameReady = true; s.vfc = video.requestVideoFrameCallback(next); };
   s.vfc = video.requestVideoFrameCallback(next);
 }
 function newFrame() {
   if (video.readyState < 2 || s.interrupted.video) return false;
   if (video.requestVideoFrameCallback) return s.frameReady;
-  if (video.currentTime !== s.lastVideoTime) { s.lastVideoTime = video.currentTime; s.frames.camera++; s.frameReady = true; }
+  if (video.currentTime !== s.lastVideoTime) { s.lastVideoTime = video.currentTime; s.frameAt = performance.now(); s.clockSource = 'callback'; s.frames.camera++; s.frameReady = true; }
   return s.frameReady;
 }
 async function keepAwake(id) {
@@ -263,54 +261,103 @@ function tick() {
   if (t >= s.mode) { s.complete = true; stop('Scan complete'); return; }
   $('timer').textContent = clock(t);
   $('cue').textContent = s.mode === 30 ? CUES[phaseAt(t)] : t < CALIBRATION_SECONDS ? CUES.quiet : 'Self-scan active';
-  if (newFrame()) infer(t);
-  if (!active) return; // the person guard may have ended the scan
+  if (!models.vision.busy && newFrame()) look(token);
   if (t - s.lastRow >= ROW_INTERVAL) { s.lastRow = t; sample(t); }
+  settle(t);
   if (t - s.lastUi >= 0.5) { s.lastUi = t; showMetrics(t); render(); paint(); }
   s.raf = requestAnimationFrame(tick);
 }
 
-function infer(t) {
+/** What the next face run should look at: someone's own crop, or the whole scene. */
+function aim(t) {
+  const known = s.people.map((p, i) => ({ p, i, slot: s.tracker.live(i, t) })).filter(x => x.slot);
+  const missing = known.length < s.people.length;
+  // The regular sweep is what notices extra people and new arrivals; search harder while someone is missing.
+  if (!known.length || t - s.swept >= (missing ? SWEEP_SECONDS / 2 : SWEEP_SECONDS)) {
+    s.swept = t; const list = frameTiles(video.videoWidth, video.videoHeight), k = missing ? s.tile++ % (list.length + 1) : 0;
+    return k ? { sweep: true, part: true, crop: list[k - 1] } : { sweep: true, crop: null };
+  }
+  const next = known.sort((a, b) => a.p.tried - b.p.tried)[0]; next.p.tried = t;
+  return { person: next.i, crop: cropFor(next.slot, [1.8, 1.8, 2.8, 1.3][next.p.misses % 4]) }; // a wrong size guess must not hide a face for good
+}
+/** One vision step: pick a model, wait for it without blocking the page, then use the result at the frame's own time. */
+async function look(id) {
   for (const k of ['face', 'pose']) s.scheduler.get(k).enabled = states[k] === 'READY';
-  const now = performance.now(), kind = s.scheduler.next(now);
-  if (!kind) return;
+  const now = performance.now(), kind = s.scheduler.next(now); if (!kind) return;
   s.frameReady = false;
-  if (overlay.width !== video.videoWidth || overlay.height !== video.videoHeight) { overlay.width = video.videoWidth; overlay.height = video.videoHeight; }
+  const at = Math.max(0, (s.frameAt - s.startedAt) / 1000), plan = kind === 'face' ? aim(time()) : {}, w = video.videoWidth, h = video.videoHeight;
   let r;
-  try { r = models[kind].detectForVideo(video, now); s.scheduler.done(kind, now, performance.now() - now); }
-  catch (e) { fail(kind + ' inference', e); for (const p of s.people) p.reading.missAll(kind, 'model error'); if (s.scheduler.failed(kind, now)) setState(kind, 'FAILED'); return; }
-  const found = (kind === 'face' ? r.faceLandmarks : r.landmarks) || [], solo = s.people.length === 1, extra = solo ? 'possible second person' : 'more people than agreed';
-  s.frames[kind]++;
-  const recent = (p, k) => p[k] && t - p[k].t < 0.4 ? p[k].points : null, me = s.people[0], one = found.length === 1 ? found[0] : null, paired = solo ? recent(me, kind === 'face' ? 'pose' : 'face') : null;
-  const mismatch = one && paired && samePerson(kind === 'face' ? one : paired, kind === 'face' ? paired : one) === false;
-  const verdict = s.guard.check(found.length > s.people.length || mismatch, t);
-  if (verdict === 'stop') { stop(solo ? 'Possible second person detected' : 'More people in view than agreed'); return; }
-  if (verdict === 'withhold') {
-    // Discard this reading for everyone: we cannot tell whose measurements they would be.
-    for (const p of s.people) { p.reading.missAll('face', extra).missAll('pose', extra); p.face = p.pose = null; p.seen = {}; } drawOverlay(t); return;
+  try { r = await models.vision.run(kind, video, plan.crop, now); }
+  catch (e) {
+    if (id !== token) return;
+    fail(kind + ' inference', e); for (const p of s.people) p.reading.missAll(kind, 'model error'); if (s.scheduler.failed(kind, now)) setState(kind, 'FAILED'); return;
   }
-  const w = overlay.width, h = overlay.height;
-  let valid = false;
-  if (kind === 'face') s.tracker.assign(found, t, w / h).forEach((a, i) => {
-    const p = s.people[i], points = a.face < 0 ? null : found[a.face];
-    if (points && ((a.first && t > 2) || a.restart)) { // arrived late, or possibly someone else came back
-      p.calibrator = new Calibrator({ from: t + 0.5, to: t + CALIBRATION_SECONDS }); p.late = true; p.smooth = {};
-      if (a.restart) { p.restarts++; log(`P${i + 1} returned; measuring a new baseline`); }
-    }
-    p.face = { t, points }; p.isUnclear = a.unclear;
-    if (a.unclear) { p.unclear++; p.pose = null; p.seen = {}; p.reading.missAll('face', 'people overlapping').missAll('pose', 'people overlapping'); return; }
-    if (apply(p, measureFace(points, w, h, r.faceBlendshapes?.[a.face]?.categories, r.facialTransformationMatrixes?.[a.face]))) valid = true;
+  if (id !== token || !active) return;
+  s.scheduler.done(kind, now, r.ms); s.frames[kind]++; s.visionDelay.push(time() - at); if (s.visionDelay.length > 200) s.visionDelay.shift();
+  if (overlay.width !== w || overlay.height !== h) { overlay.width = w; overlay.height = h; }
+  if (kind === 'face') onFaces(r, plan, at, w, h); else onBodies(r, at, w, h);
+}
+
+/** Judges whether anyone beyond the agreed number is in view. Returns true when this result must be discarded. */
+function guard(suspect, t) {
+  const solo = s.people.length === 1, verdict = s.guard.check(suspect, t);
+  if (verdict === 'stop') { stop(solo ? 'Possible second person detected' : 'More people in view than agreed'); return true; }
+  if (verdict === 'ok') return false;
+  // We cannot tell whose measurements these would be, so everyone's are dropped.
+  for (const p of s.people) { p.reading.missAll('face', solo ? 'possible second person' : 'more people than agreed').missAll('pose', solo ? 'possible second person' : 'more people than agreed'); p.face = p.pose = null; p.seen = {}; }
+  drawOverlay(time()); return true;
+}
+/** Someone arrived late, came back, or may have swapped places: their old neutral no longer applies. */
+function restart(i, t, why) {
+  const p = s.people[i]; p.calibrator = new Calibrator({ from: t + 0.5, to: t + CALIBRATION_SECONDS }); p.late = true; p.smooth = {}; p.jumps = new JumpGuard(); p.restarts++; log(`P${i + 1}: ${why}; measuring a new baseline`);
+}
+function arrivals(slots, t) { slots.forEach((a, i) => { if (a.first && t > 2) restart(i, t, 'joined late'); else if (a.restart) restart(i, t, 'returned'); }); }
+/** Refreshes who is too close to whom. */
+function tangles(t) {
+  const over = s.tracker.overlapping(t);
+  for (const i of s.tracker.untangled(t)) { s.people[i].mixUps.push(Math.round(t * 100) / 100); restart(i, t, 'separated after overlapping, may have swapped'); }
+  s.people.forEach((p, i) => { p.isUnclear = over.has(i); if (p.isUnclear) { p.unclear++; p.pose = null; p.seen = {}; p.reading.missAll('face', 'people overlapping').missAll('pose', 'people overlapping'); } });
+}
+
+function onFaces(r, plan, t, w, h) {
+  const found = plan.crop ? r.faces.map(f => fromCrop(f, plan.crop, w, h)) : r.faces, boxes = found.map(f => faceBox(f, w, h)), mine = s.people.map(() => -1);
+  if (plan.sweep) {
+    // Partial sweeps cannot see everyone, so they only fill empty places; they never re-pair people already tracked.
+    if (plan.part) {
+      const fresh = boxes.map((b, k) => ({ b, k })).filter(x => !s.tracker.slots.some((q, i) => s.tracker.live(i, t) && Math.hypot(q.x - x.b.x, q.y - x.b.y) < 0.6 * Math.max(q.size, x.b.size)));
+      const all = [...s.tracker.slots.map((_, i) => s.tracker.live(i, t)).filter(Boolean), ...fresh.map(x => x.b)], a = s.tracker.assign(all, t), first = all.length - fresh.length;
+      if (guard(a.unplaced > 0, t)) return; arrivals(a.slots, t); a.slots.forEach((q, i) => { if (q.index >= first) mine[i] = fresh[q.index - first].k; });
+    } else { const a = s.tracker.assign(boxes, t); if (guard(a.unplaced > 0, t)) return; arrivals(a.slots, t); a.slots.forEach((q, i) => { mine[i] = q.index; }); }
+  } else {
+    const c = s.tracker.claim(plan.person, boxes, t);
+    if (guard(c.strangers > 0 && s.tracker.allLive(t), t)) return;
+    mine[plan.person] = c.index;
+  }
+  tangles(t); let valid = false;
+  mine.forEach((k, i) => {
+    const p = s.people[i]; if (p.isUnclear) return;
+    if (k >= 0) p.misses = 0; else if (plan.person === i) p.misses++;
+    if (k < 0) { if (plan.person === i || (plan.sweep && !s.tracker.live(i, t))) { p.reading.missAll('face', 'no face'); if (p.face && t - p.face.t > 0.4) p.face = null; } return; }
+    const m = measureFace(found[k], w, h, r.shapes[k], r.matrices[k]);
+    for (const key of p.jumps.check(m.values, t)) m.miss(key, 'tracking jump');
+    p.face = { t: time(), points: found[k] }; p.faceAt = t; if (finite(m.values.mouthOpen)) { p.mouth.push({ t, v: m.values.mouthOpen }); if (p.mouth.length > 1200) p.mouth.splice(0, 200); }
+    if (apply(p, m)) valid = true;
   });
-  else {
-    const match = solo ? [found.length ? 0 : -1] : matchBodies(s.people.map(p => recent(p, 'face')), found);
-    match.forEach((j, i) => {
-      const p = s.people[i], points = j < 0 ? null : found[j];
-      if (p.isUnclear && !solo) return;
-      p.pose = { t, points }; if (apply(p, measurePose(points, w, h, r.worldLandmarks?.[j]))) valid = true;
-    });
-  }
-  if (valid) s.frames[kind + 'Valid']++;
-  drawOverlay(t);
+  if (valid) s.frames.faceValid++;
+  drawOverlay(time());
+}
+function onBodies(r, t, w, h) {
+  const heads = r.poses.map(p => headBox(p, w, h)), use = heads.map((b, k) => ({ b, k })).filter(x => x.b), a = s.tracker.assign(use.map(x => ({ ...x.b, rough: true })), t);
+  if (guard(a.unplaced > 0 || r.poses.length > s.people.length, t)) return;
+  arrivals(a.slots, t); tangles(t); let valid = false;
+  a.slots.forEach((q, i) => {
+    const p = s.people[i]; if (p.isUnclear) return;
+    // A lone participant whose head is not visible can still be measured from the body.
+    const k = q.index >= 0 ? use[q.index].k : s.people.length === 1 && r.poses.length === 1 && !heads[0] ? 0 : -1, points = k < 0 ? null : r.poses[k];
+    p.pose = { t: time(), points }; if (apply(p, measurePose(points, w, h, r.worlds[k]))) valid = true;
+  });
+  if (valid) s.frames.poseValid++;
+  drawOverlay(time());
 }
 /** Merges one result into a person's pending reading. Returns whether the headline metric was measured. */
 function apply(p, m) {
@@ -321,34 +368,48 @@ function apply(p, m) {
 }
 
 const me = () => s.people[0];
-/** One row per ROW_INTERVAL. Each vision result is written once, so slow inference never inflates sample counts. */
+/**
+ * One row per ROW_INTERVAL, stamped with the time its face frame was taken. Each vision result is written once.
+ * Sound for the same instant arrives slightly later, so the row waits for it in `settle`.
+ */
 function sample(t) {
   for (const k of ['face', 'pose']) {
     const why = states[k] !== 'READY' ? 'model unavailable' : s.interrupted.video ? 'camera interrupted' : null;
     if (why) for (const p of s.people) p.reading.missAll(k, why);
   }
-  // The shared microphone and person 1 are flat in the row; others are in row.people.
-  const at = Math.round(t * 1000) / 1000, row = s.people[0].reading.into({ t: at });
-  if (s.people.length > 1) row.people = s.people.slice(1).map((p, i) => p.reading.into({ person: i + 2, t: at }));
-  for (const p of s.people) p.reading = new Reading();
-  const audio = new Reading();
-  if (s.interrupted.audio || s.ac?.state !== 'running') audio.missAll('audio', 'microphone interrupted');
-  else {
-    s.analyser.getFloatTimeDomainData(s.buffer);
-    const L = level(s.buffer), p = L.db === null ? { pitch: null, reason: L.reason } : s.pitch.estimate(s.buffer);
-    audio.set('db', L.db, 1 - Math.min(0.6, (L.clipped || 0) * 20), 'clipping', L.reason).set('pitch', p.pitch, p.pitch ? p.clarity : 1, 'no clear pitch', p.reason);
+  const round = x => Math.round(x * 1000) / 1000, last = s.waiting[s.waiting.length - 1]?.t ?? s.rows[s.rows.length - 1]?.t ?? -1;
+  const at = round(Math.max(last + 0.001, me().faceAt ?? t - 0.05)), row = me().reading.into({ t: at });
+  // The shared microphone and person 1 are flat in the row; others are in row.people, each at their own frame time.
+  if (s.people.length > 1) row.people = s.people.slice(1).map((p, i) => p.reading.into({ person: i + 2, t: round(p.faceAt ?? at) }));
+  for (const p of s.people) { p.reading = new Reading(); p.faceAt = null; }
+  s.waiting.push(row);
+}
+function settle(t, force = false) {
+  const silent = s.interrupted.audio || s.ac?.state !== 'running', half = 2048;
+  while (s.waiting.length) {
+    const row = s.waiting[0], block = silent ? null : s.history?.around(row.t, 2 * half);
+    if (!block && !silent && !force && t - row.t < 0.4) return;
+    s.waiting.shift(); const audio = new Reading();
+    if (silent) audio.missAll('audio', 'microphone interrupted');
+    else if (!block) audio.missAll('audio', 'no audio for this moment');
+    else {
+      const L = level(block), p = L.db === null ? { pitch: null, reason: L.reason } : s.pitch.estimate(block);
+      audio.set('db', L.db, 1 - Math.min(0.6, (L.clipped || 0) * 20), 'clipping', L.reason).set('pitch', p.pitch, p.pitch ? p.clarity : 1, 'no clear pitch', p.reason);
+    }
+    audio.into(row); store(row, t);
   }
-  audio.into(row);
+}
+function store(row, t) {
   s.rows.push(row);
   s.people.forEach((p, i) => {
     const mine = i ? row.people[i - 1] : row; p.rows.push(mine);
     for (const m of METRICS) if (finite(mine[m.key])) {
       p.seen[m.key] = { t, value: mine[m.key], q: mine.q[m.key] };
-      p.display[m.key] = m.circular ? mine[m.key] : (p.smooth[m.key] ||= new OneEuro()).next(mine[m.key], t);
+      p.display[m.key] = m.circular ? mine[m.key] : (p.smooth[m.key] ||= new OneEuro()).next(mine[m.key], mine.t);
     }
     const had = p.calibrator.result; p.calibrator.add(mine);
     if (!had && p.calibrator.result) {
-      const c = p.calibrator.counts(); log(`${s.people.length > 1 ? 'P' + (i + 1) + ' b' : 'B'}aseline: ${c.ready} ready, ${c.unstable} unstable, ${c.insufficient} with too little data`);
+      const c = p.calibrator.counts(); log(`${s.people.length > 1 ? 'P' + (i + 1) + ' b' : 'B'}aseline: ${c.ready} ready, ${c.unstable + c.drifting} not steady, ${c.insufficient} with too little data`);
       emit('calibration', { person: i + 1, metrics: p.calibrator.result });
     }
   });
@@ -356,6 +417,8 @@ function sample(t) {
   calChip.textContent = 'BASELINE: ' + (s.people.length > 1 ? `${set.length}/${s.people.length} PEOPLE` : me().calibrator.result ? me().calibrator.counts().ready + ' READY' : 'MEASURING');
   emit('row', row);
 }
+/** Delay between each person's mouth and the shared sound. Only meaningful for whoever is making it. */
+const lags = () => s.people.map(p => s.level ? estimateLag(s.level.points, p.mouth) : null);
 
 // ---- Display ---------------------------------------------------------------------------------------------
 const fixed = (x, d) => { const v = x.toFixed(d); return Number(v) === 0 ? v.replace('-', '') : v; }; // no "-0.00"
@@ -379,7 +442,7 @@ const point = p => [(1 - p.x) * overlay.width, p.y * overlay.height]; // the pre
 function drawPoints(p, links, colour) {
   const ok = i => p[i] && (p[i].visibility ?? 1) >= 0.65;
   ctx.strokeStyle = ctx.fillStyle = colour; ctx.lineWidth = 0.6; ctx.globalAlpha = 0.6; ctx.beginPath();
-  for (const l of links) if (ok(l.start) && ok(l.end)) { ctx.moveTo(...point(p[l.start])); ctx.lineTo(...point(p[l.end])); }
+  for (const [a, b] of links || []) if (ok(a) && ok(b)) { ctx.moveTo(...point(p[a])); ctx.lineTo(...point(p[b])); }
   ctx.stroke(); ctx.globalAlpha = 1;
   for (let i = 0; i < p.length; i++) if (ok(i)) { const [x, y] = point(p[i]); ctx.fillRect(x - 1, y - 1, 2, 2); }
 }
@@ -396,10 +459,10 @@ function drawOverlay(t) {
   s.people.forEach((p, i) => {
     const f = p.face, b = p.pose, faceColour = COLOURS[i], bodyColour = solo ? '#78e2e2' : COLOURS[i];
     if (f?.points && t - f.t < 0.4) {
-      drawPoints(p.smoother.next(f.points, f.t), models.faceLines, faceColour);
+      drawPoints(p.smoother.next(f.points, f.t), models.mesh, faceColour);
       if (solo) annotate(f.points, 33, 263, p.seen.headTilt, t, 'HEAD', faceColour); else tag(f.points[10], `P${i + 1}${p.isUnclear ? ' ?' : ''}`, faceColour);
     } else p.smoother.reset();
-    if (b?.points && t - b.t < 0.6) { drawPoints(b.points, models.poseLines, bodyColour); if (solo) annotate(b.points, 11, 12, p.seen.shoulderTilt, t, 'SHOULDER', bodyColour); }
+    if (b?.points && t - b.t < 0.6) { drawPoints(b.points, BODY_LINES, bodyColour); if (solo) annotate(b.points, 11, 12, p.seen.shoulderTilt, t, 'SHOULDER', bodyColour); }
   });
 }
 function tag(at, text, colour) {
@@ -416,10 +479,10 @@ function limit() {
 function render() {
   const th = limit(), scored = s.windows.filter(w => finite(w.score));
   $('thresholdText').textContent = threshold().toFixed(2) + (th.raised ? ` (raised to ${th.value.toFixed(2)} for room noise)` : '');
-  $('hits').textContent = scored.length ? scored.filter(w => w.score >= th.value).length : '—';
+  $('hits').textContent = scored.length ? scored.filter(w => isHit(w, th.value)).length : '—';
   $('groups').textContent = scored.length ? detectEvents(scored, th.value).length : '—';
   $('comparison').textContent = s.mode === 30 && scored.length
-    ? [...new Set([0.42, 0.2, 0.1, 0.05, th.value])].map(x => x.toFixed(2) + ' threshold: ' + compare(scored, x).map(p => `${p.phase} ${p.hits}/${p.n}`).join(' · ')).join('\n') + '\nWindows overlap by half, so these are not independent counts.'
+    ? [...new Set([0.2, 0.05, 0.02, 0.01, th.value])].map(x => x.toFixed(2) + ' threshold: ' + compare(scored, x).map(p => `${p.phase} ${p.hits}/${p.n}`).join(' · ')).join('\n') + '\nWindows overlap by half, so these are not independent counts.'
     : 'Run a guided test for phase comparison.';
   if (finished) $('summary').textContent = report();
 }
@@ -437,6 +500,8 @@ function report() {
     'Peak level: ' + (s.peak === null ? 'Unavailable' : s.peak.toFixed(1) + ' dBFS'),
     `Audio windows: ${s.windows.length} · skipped ${s.skipped || 0}`,
     `Valid face frames: ${s.frames.faceValid}/${s.frames.face} · body ${s.frames.poseValid}/${s.frames.pose}`,
+    `Room noise ${s.noise ? 'removed before scoring laughter' : 'not learned'} · picture-to-result delay ${s.visionDelay.length ? Math.round(1000 * median(s.visionDelay)) + ' ms' : '—'}`,
+    ...lags().map((l, i) => l ? `Mouth-to-sound offset${group ? ' P' + (i + 1) : ''}: ${Math.round(l.seconds * 1000)} ms (match ${l.strength.toFixed(2)})` : null).filter(Boolean),
     `Frames withheld (${group ? 'more people than agreed' : 'possible second person'}): ${s.guard.total}`,
     'Self-marked laughs: ' + s.marks.length, '',
     'Candidate laughter events (not confirmed): ' + e.length,
@@ -445,8 +510,8 @@ function report() {
     ...(group ? ['', 'Shared audio', ...summarise(s.rows).filter(m => source[m.key] === 'audio').map(line)] : []),
     ...s.people.flatMap((p, i) => {
       const c = p.calibrator.counts();
-      return ['', ...(group ? [`Person ${i + 1}`] : []), `Baseline metrics: ${c.ready} ready, ${c.unstable} unstable, ${c.insufficient} insufficient${p.late ? ' (measured late, may not be neutral)' : ''}`,
-        ...(group && p.unclear ? [`Face frames withheld while overlapping: ${p.unclear}`] : []), ...summarise(p.rows).filter(m => !group || source[m.key] !== 'audio').map(line)];
+      return ['', ...(group ? [`Person ${i + 1}`] : []), `Baseline metrics: ${c.ready} ready, ${c.unstable + c.drifting} not steady, ${c.insufficient} insufficient${p.late ? ' (measured late, may not be neutral)' : ''}`,
+        ...(group && p.unclear ? [`Results withheld while overlapping: ${p.unclear}${p.mixUps.length ? ' · may have swapped at ' + p.mixUps.map(x => x.toFixed(0) + ' s').join(', ') : ''}`] : []), ...summarise(p.rows).filter(m => !group || source[m.key] !== 'audio').map(line)];
     }),
   ].join('\n');
 }
@@ -477,7 +542,7 @@ function stop(reason = 'Stopped') {
   ++token; active = pending = false; cancelAnimationFrame(s.raf);
   if (s.vfc) video.cancelVideoFrameCallback?.(s.vfc);
   for (const n of s.nodes) { if (n.port) n.port.onmessage = null; if ('onaudioprocess' in n) n.onaudioprocess = null; try { n.disconnect(); } catch { /* not connected */ } }
-  s.nodes = []; s.analyser = s.buffer = null;
+  settle(time(), true); s.nodes = [];
   s.stream?.getTracks().forEach(t => { t.onended = t.onmute = t.onunmute = null; t.stop(); }); s.stream = null;
   if (s.ac) { s.ac.onstatechange = null; s.ac.close().catch(() => {}); s.ac = null; }
   s.wake?.release?.().catch?.(() => {}); s.wake = null;
@@ -496,9 +561,9 @@ function exportReport() {
     promptsFollowed: s.mode === 30 ? $('followed').checked : null, validated: false,
     conventions: 'Yaw + = subject\'s left, pitch + = chin up, roll + = toward subject\'s left shoulder. Missing keys were not measured; see why.',
     threshold: { chosen: threshold(), used: th.value, raisedForRoomNoise: th.raised }, states, capture: s.settings,
-    audio: { blocks: s.blocks, silentBlocks: s.silentBlocks, clippedBlocks: s.clippedBlocks, gaps: s.pipeline?.gaps ?? 0, peakDbfs: s.peak, skippedWindows: s.skipped || 0 },
-    frames: s.frames, withheldFrames: s.guard.total, performance: s.scheduler.stats(),
-    people: s.people.map((p, i) => ({ person: i + 1, calibration: p.calibrator.result, baselineLate: p.late, restarts: p.restarts, overlappingFrames: p.unclear, summary: summarise(p.rows).filter(m => m.key !== 'db' && m.key !== 'pitch') })),
+    audio: { blocks: s.blocks, silentBlocks: s.silentBlocks, clippedBlocks: s.clippedBlocks, gaps: s.pipeline?.gaps ?? 0, peakDbfs: s.peak, skippedWindows: s.skipped || 0, noiseLearned: !!s.noise },
+    frames: s.frames, withheldFrames: s.guard.total, performance: { ...s.scheduler.stats(), pictureToResultMs: s.visionDelay.length ? 1000 * median(s.visionDelay) : null }, frameClock: s.clockSource,
+    people: s.people.map((p, i) => ({ person: i + 1, calibration: p.calibrator.result, baselineLate: p.late, restarts: p.restarts, overlappingFrames: p.unclear, possibleSwaps: p.mixUps, mouthToSound: s.level ? estimateLag(s.level.points, p.mouth) : null, summary: summarise(p.rows).filter(m => m.key !== 'db' && m.key !== 'pitch') })),
     sharedAudio: summarise(s.rows).filter(m => m.key === 'db' || m.key === 'pitch'), events: events(), phaseComparison: s.mode === 30 ? compare(s.windows, th.value) : null, marks: s.marks, windows: s.windows, rows: s.rows, errors: s.errors,
   };
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, (k, v) => typeof v === 'number' ? n(v) : v)], { type: 'application/json' })), a = document.createElement('a');
@@ -511,4 +576,7 @@ $('mark').onclick = () => { if (active) s.marks.push({ t: time(), label: 'Self-m
 for (const b of boxes) b.onchange = () => { if (!b.checked && boxes.indexOf(b) < s.people.length) stop('Consent withdrawn'); controls(); };
 document.addEventListener('visibilitychange', () => { if (document.hidden) stop('Page hidden'); });
 window.addEventListener('pagehide', () => { stop('Page closed'); closeModels(); });
+$('threshold').value = DEFAULT_THRESHOLD; render();
+// Lets the dashboard offer a "set neutral now" button.
+document.addEventListener('ms:recalibrate', () => { if (active) s.people.forEach((_, i) => restart(i, time(), 'new neutral requested')); });
 setCount(1); buildTabs(); paint();

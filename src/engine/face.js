@@ -28,10 +28,14 @@ export function orientationFromMatrix(m) {
   if (!X || !Y || !Z || Math.abs(dot(X, Y)) > 0.05 || Math.abs(dot(X, Z)) > 0.05 || dot(cross(X, Y), Z) < 0.9) return null;
   return anglesFromAxes(X, Y, Z);
 }
-/** Fallback from landmark geometry: eye line for X, chin to forehead for Y. */
+/**
+ * Orientation relative to the line from the camera to the face: 0 means facing the lens, wherever in the frame.
+ * Uses eye corners and cheeks for X, chin to forehead for Y. This is the primary source: the model's own matrix assumes
+ * a fixed camera, and read a frontal face as turned 9 degrees near the frame edge (tests/e2e/lab.py).
+ */
 export function orientationFromLandmarks(P) {
   const flip = v => ({ x: v.x, y: -v.y, z: -v.z });
-  const X = unit(flip(sub(P(263), P(33)))), y0 = flip(sub(P(10), P(152)));
+  const eyes = flip(sub(P(263), P(33))), cheeks = flip(sub(P(454), P(234))), X = unit({ x: eyes.x + cheeks.x, y: eyes.y + cheeks.y, z: eyes.z + cheeks.z }), y0 = flip(sub(P(10), P(152)));
   if (!X) return null;
   const Z = unit(cross(X, y0));
   return Z && anglesFromAxes(X, cross(Z, X), Z);
@@ -44,16 +48,19 @@ export function measureFace(landmarks, width, height, blendshapes = [], matrix =
   // z is on roughly the same scale as x, so the x scale converts it to pixels.
   const P = i => ({ x: landmarks[i].x * width, y: landmarks[i].y * height, z: (landmarks[i].z || 0) * width });
   const span = norm(sub(P(33), P(263))); // 3D, so turning the head does not shrink it
-  if (!(span >= 30)) return out.missAll('face', 'face too small');
+  if (!(span >= 12)) return out.missAll('face', 'face too small');
 
   let inside = 0;
   for (const p of landmarks) if (p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1) inside++;
-  const base = ramp(span, 20, 70) * ramp(inside / landmarks.length, 0.8, 1);
+  const base = ramp(span, 6, 34) * ramp(inside / landmarks.length, 0.8, 1);
   const baseWhy = inside / landmarks.length < 0.95 ? 'face partly out of frame' : 'face too small';
 
-  const fromMatrix = orientationFromMatrix(matrix), o = fromMatrix || orientationFromLandmarks(P);
-  const oq = base * (fromMatrix ? 1 : 0.8);
-  out.set('headTilt', o?.roll, oq, baseWhy).set('headYaw', o?.yaw, oq, baseWhy).set('headPitch', o?.pitch, oq, baseWhy);
+  const check = orientationFromMatrix(matrix), o = orientationFromLandmarks(P);
+  // Two readings of the same landmarks that disagree strongly mean the fit is poor.
+  const clash = check && o ? Math.max(Math.abs(check.yaw - o.yaw), Math.abs(check.pitch - o.pitch), Math.abs(check.roll - o.roll)) : null;
+  const oq = base * (clash === null ? 0.8 : 1 - 0.8 * ramp(clash, 10, 25));
+  const ow = base < 0.35 ? baseWhy : 'head fit unreliable';
+  out.set('headTilt', o?.roll, oq, ow).set('headYaw', o?.yaw, oq, ow).set('headPitch', o?.pitch, oq, ow);
   const turn = o ? Math.max(Math.abs(o.yaw), Math.abs(o.pitch)) : 90;
   const frontal = 1 - ramp(turn, 35, 65), fw = base < 0.35 ? baseWhy : 'head turned too far';
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { measurePose, samePerson, PersonGuard } from '../../src/engine/pose.js';
-import { body, face } from './synthetic.mjs';
+import { measurePose, PersonGuard } from '../../src/engine/pose.js';
+import { body } from './synthetic.mjs';
 const near = (a, b, tol) => assert.ok(Math.abs(a - b) <= tol, `got ${a}, expected ${b} ±${tol}`);
 
 test('level frontal body', () => {
@@ -28,9 +28,6 @@ test('joints outside the frame or with low visibility are missing, not guessed',
 test('no 3D output: 3D metrics are unavailable, 2D ones survive', () => {
   const r = measurePose(body().lm, 640, 480, null); assert.equal(r.why.shoulderYaw, 'no 3D estimate'); assert.ok(Number.isFinite(r.values.shoulderTilt)); assert.ok(Number.isFinite(r.values.handHead));
 });
-test('face and body of different people are flagged', () => {
-  const { lm } = body(); assert.equal(samePerson(face({ cy: 0.3 }), lm), true); assert.equal(samePerson(face({ cx: 0.15, cy: 0.3, scale: 6 }), lm), false); assert.equal(samePerson(null, lm), null);
-});
 test('guard withholds at once, stops on repeats, forgives a single ghost frame', () => {
-  const g = new PersonGuard(); assert.equal(g.check(true, 0), 'withhold'); assert.equal(g.check(false, 0.1), 'ok'); assert.equal(g.check(true, 3), 'withhold'); assert.equal(g.check(true, 3.1), 'withhold'); assert.equal(g.check(true, 3.2), 'stop');
+  const g = new PersonGuard(); assert.equal(g.check(true, 0), 'withhold'); assert.equal(g.check(false, 0.1), 'ok'); assert.equal(g.check(true, 5), 'withhold'); assert.equal(g.check(true, 6), 'withhold'); assert.equal(g.check(true, 7), 'stop');
 });

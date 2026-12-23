@@ -42,19 +42,23 @@ test('scheduler caps load on slow devices and starves neither model', () => {
 test('one inference error does not disable a model; three in a row do', () => {
   const s = new Scheduler(); assert.equal(s.failed('face', 0), false); s.done('face', 1, 5); assert.equal(s.failed('face', 2), false); assert.equal(s.failed('face', 3), false); assert.equal(s.failed('face', 4), true); assert.equal(s.next(1e6), 'pose');
 });
-const win = (i, score, rhythm = 0) => ({ start: i * 0.4875, end: i * 0.4875 + 0.975, score, rhythm: { strength: rhythm } });
+const win = (i, score) => ({ start: i * 0.4875, end: i * 0.4875 + 0.975, score });
 test('hysteresis keeps one laugh as one event through a dip', () => {
   const w = [0.01, 0.2, 0.06, 0.3, 0.01, 0.01, 0.01, 0.01, 0.15].map((s, i) => win(i, s)); const e = detectEvents(w, 0.1);
   assert.equal(e.length, 2); assert.equal(e[0].windows, 3); assert.equal(e[0].peak, 0.3); assert.equal(detectEvents([win(0, null), win(1, 0.02)], 0.1).length, 0);
+});
+test('a cough outvotes a weak laugh score', () => { const w = { ...win(0, 0.05), rival: 0.6 }; assert.equal(detectEvents([w], 0.02).length, 0); assert.equal(detectEvents([{ ...w, rival: 0.08 }], 0.02).length, 1); });
+test('calibration refuses a neutral measured while still settling, or from shaky readings', () => {
+  const c = new Calibrator(); for (let i = 0; i < 60; i++) c.add({ t: i / 10, headYaw: i * 0.28, headTilt: 3, q: { headTilt: 0.4 } }); assert.equal(c.result.headYaw.status, 'drifting'); assert.equal(c.result.headTilt.status, 'insufficient');
 });
 test('room-noise threshold only rises, and is bounded', () => {
   assert.equal(effectiveThreshold(0.05, [0, 0, 0]).raised, false); assert.equal(effectiveThreshold(0.05, [0, 0, 0, 0, 0]).value, 0.05);
   assert.ok(Math.abs(effectiveThreshold(0.05, Array(8).fill(0.06)).value - 0.09) < 1e-9); assert.equal(effectiveThreshold(0.05, Array(8).fill(0.9)).value, 0.2);
 });
 test('face evidence is unknown, not negative, when the face was not measured', () => {
-  const e = [{ start: 0, end: 1, peak: 0.3, windows: 1, rhythm: 0.6 }], base = { mouthOpen: { status: 'ready', centre: 0.05, scale: 0.02 } }, rows = m => [0.1, 0.3, 0.5, 0.7].map(t => ({ t, mouthOpen: m }));
-  const a = corroborate(e, [], base)[0]; assert.equal(a.face, null); assert.equal(a.evidence, 'model + rhythm');
-  assert.equal(corroborate(e, rows(0.3), base)[0].evidence, 'model + face + rhythm'); assert.equal(corroborate(e, rows(0.05), base)[0].face, false); assert.equal(corroborate(e, rows(0.3), null)[0].face, null);
+  const e = [{ start: 0, end: 1, peak: 0.3, windows: 1 }], base = { mouthOpen: { status: 'ready', centre: 0.05, scale: 0.02 } }, rows = m => [0.1, 0.3, 0.5, 0.7].map(t => ({ t, mouthOpen: m }));
+  const a = corroborate(e, [], base)[0]; assert.equal(a.face, null); assert.equal(a.evidence, 'model only');
+  assert.equal(corroborate(e, rows(0.3), base)[0].evidence, 'model + face'); assert.equal(corroborate(e, rows(0.05), base)[0].face, false); assert.equal(corroborate(e, rows(0.3), null)[0].face, null);
 });
 test('windows across a prompt change belong to no phase', () => { assert.equal(phaseOf(4.5, 5.4), null); assert.equal(phaseOf(4, 5), 'quiet'); assert.equal(compare([{ phase: 'speech', score: null }], 0.1)[1].n, 0); });
 test('median ignores invalid values', () => { assert.equal(median([1, NaN, 3, null]), 2); assert.equal(median([]), null); });

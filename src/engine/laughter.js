@@ -1,6 +1,12 @@
 // Turns per-window model scores into candidate laughter events with explicit supporting evidence.
-// Nothing here "confirms" laughter: thresholds are exploratory and have no labelled validation behind them.
+// Nothing here "confirms" laughter. The rule was chosen on public labelled clips (tests/e2e/bench.py), which are
+// louder and cleaner than a phone across a room.
 import { finite, quantile } from './math.js';
+
+/** Default score threshold. V0.5's 0.05 missed 44% of labelled laughter windows; read speech scores about 0. */
+export const DEFAULT_THRESHOLD = 0.02;
+/** A cough, sneeze or cry that scores more than twice the laughter score wins. */
+export const outvoted = w => finite(w.rival) && w.score <= 0.5 * w.rival;
 
 /** Raise the threshold above what this room scores while quiet. Never lowers it, and caps the raise at 4x. */
 export function effectiveThreshold(user, quietScores = []) {
@@ -9,6 +15,7 @@ export function effectiveThreshold(user, quietScores = []) {
   const value = Math.min(Math.max(user, 1.5 * quantile(v, 0.95)), 4 * user);
   return { value, raised: value > user, quietWindows: v.length };
 }
+export const isHit = (w, threshold) => finite(w.score) && w.score >= threshold && !outvoted(w);
 
 /** Hysteresis grouping: start at `on`, continue while above `off`, bridge short gaps. */
 export function detectEvents(windows, on, { offRatio = 0.5, gap = 0.5 } = {}) {
@@ -17,10 +24,8 @@ export function detectEvents(windows, on, { offRatio = 0.5, gap = 0.5 } = {}) {
   for (const w of windows) {
     if (!finite(w.score)) continue;
     if (cur && w.start - cur.end > gap) cur = null;
-    if (w.score >= on && !cur) { cur = { start: w.start, end: w.end, peak: w.score, windows: 1, rhythm: 0 }; out.push(cur); }
-    else if (cur && w.score >= off) { cur.end = Math.max(cur.end, w.end); cur.peak = Math.max(cur.peak, w.score); cur.windows++; }
-    else continue;
-    cur.rhythm = Math.max(cur.rhythm, w.rhythm?.strength || 0);
+    if (!cur && isHit(w, on)) { cur = { start: w.start, end: w.end, peak: w.score, windows: 1 }; out.push(cur); }
+    else if (cur && isHit(w, off)) { cur.end = Math.max(cur.end, w.end); cur.peak = Math.max(cur.peak, w.score); cur.windows++; }
   }
   return out;
 }
@@ -38,9 +43,8 @@ export function corroborate(events, rows, baseline) {
       return v.filter(x => (x - b.centre) / b.scale > 3).length / v.length;
     };
     const mouth = moved('mouthOpen'), smile = moved('smile'), known = [mouth, smile].filter(x => x !== null);
-    const face = known.length ? Math.max(...known) >= 0.4 : null, rhythmic = e.rhythm >= 0.4;
-    const support = (face ? 1 : 0) + (rhythmic ? 1 : 0);
-    return { ...e, mouth, smile, face, rhythmic, evidence: support === 2 ? 'model + face + rhythm' : face ? 'model + face' : rhythmic ? 'model + rhythm' : 'model only' };
+    const face = known.length ? Math.max(...known) >= 0.4 : null;
+    return { ...e, mouth, smile, face, evidence: face ? 'model + face' : 'model only' };
   });
 }
 
@@ -53,7 +57,7 @@ export const phaseOf = (start, end) => phaseAt(start) === phaseAt(end - 1e-4) ? 
 export function compare(windows, threshold) {
   return PHASES.map(phase => {
     const a = windows.filter(w => w.phase === phase && finite(w.score));
-    return { phase, n: a.length, hits: a.filter(w => w.score >= threshold).length, peak: a.length ? Math.max(...a.map(w => w.score)) : null };
+    return { phase, n: a.length, hits: a.filter(w => isHit(w, threshold)).length, peak: a.length ? Math.max(...a.map(w => w.score)) : null };
   });
 }
 
@@ -65,7 +69,7 @@ export function corroborateGroup(events, people) {
   const each = people.map(p => corroborate(events, p.rows, p.baseline));
   return events.map((e, i) => {
     const list = each.map((x, k) => ({ person: k + 1, mouth: x[i].mouth, smile: x[i].smile, face: x[i].face })), known = list.filter(p => p.face !== null);
-    const face = known.length ? known.some(p => p.face) : null, rhythmic = e.rhythm >= 0.4;
-    return { ...e, face, rhythmic, people: list, evidence: ['model', face && 'face', rhythmic && 'rhythm'].filter(Boolean).join(' + ').replace(/^model$/, 'model only') };
+    const face = known.length ? known.some(p => p.face) : null;
+    return { ...e, face, people: list, evidence: face ? 'model + face' : 'model only' };
   });
 }

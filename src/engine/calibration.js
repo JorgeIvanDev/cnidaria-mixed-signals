@@ -21,14 +21,17 @@ export class Calibrator {
     if (this.result) return this.result;
     this.result = {};
     for (const [key, limit] of Object.entries(LIMITS)) {
-      const v = this.rows.map(r => r[key]).filter(finite);
+      // Shaky readings must not define someone's neutral position.
+      const v = this.rows.filter(r => (r.q?.[key] ?? 1) >= 0.5).map(r => r[key]).filter(finite);
       if (v.length < this.minSamples) { this.result[key] = { status: 'insufficient', n: v.length }; continue; }
       const centre = CIRC.has(key) ? circularMedian(v) : median(v);
       if (centre === null) { this.result[key] = { status: 'unstable', n: v.length }; continue; }
       const d = v.map(x => CIRC.has(key) ? wrap180(x - centre) : x - centre);
       // MAD alone is 0 for a head swinging between two positions, so the 10-90% range is checked as well.
       const spread = Math.max(1.4826 * mad(d, 0), (quantile(d, 0.9) - quantile(d, 0.1)) / 2.56);
-      this.result[key] = spread > limit ? { status: 'unstable', n: v.length, spread }
+      // Small spread is not enough: someone still settling drifts steadily from start to end.
+      const half = d.length >> 1, drift = Math.abs(median(d.slice(half)) - median(d.slice(0, half)));
+      this.result[key] = spread > limit ? { status: 'unstable', n: v.length, spread } : drift > limit ? { status: 'drifting', n: v.length, drift }
         : { status: 'ready', n: v.length, centre, spread, scale: Math.max(spread, FLOOR[key]) };
     }
     this.rows = [];
@@ -41,7 +44,7 @@ export class Calibrator {
     return CIRC.has(key) ? wrap180(value - b.centre) : value - b.centre;
   }
   counts() {
-    const c = { ready: 0, unstable: 0, insufficient: 0 };
+    const c = { ready: 0, unstable: 0, drifting: 0, insufficient: 0 };
     for (const b of Object.values(this.result || {})) c[b.status]++;
     return c;
   }

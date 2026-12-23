@@ -43,10 +43,5 @@ $('run').onclick = async () => {
     scene(c, 1280, 720); [180, 480, 790, 1100].forEach((x, i) => drawPerson(c, { x, y: 130, h: 460, shirt: ['#3f6d9c', '#9c4a3f', '#4c8a55', '#8a7a3a'][i] })); const t = performance.now(), r = pose.detect(full).landmarks; say(`4 people: poses ${r.length} at x ${r.map(p => Math.round(p[0].x * 1280))}, faces full frame ${img.detect(full).faceLandmarks.length}, ${f(performance.now() - t, 0)} ms`); pose.close();
     $('view').getContext('2d').drawImage(full, 0, 0, 640, 360);
   });
-  await sect('V6 face model in a background worker', async () => {
-    const w = new Worker(new URL('./worker-probe.js', import.meta.url)), ask = (m, t) => new Promise((ok, no) => { const id = setTimeout(() => no(Error('timeout')), 30000); w.onmessage = e => { clearTimeout(id); ok(e.data); }; w.onerror = e => { clearTimeout(id); no(Error(e.message)); }; w.postMessage(m, t || []); });
-    say('load: ' + JSON.stringify(await ask('load'))); scene(c, 1280, 720); drawFace(c, { x: 640, y: 340, size: 200 }); const ms = [], main = [];
-    for (let i = 0; i < 20; i++) { const t = performance.now(), b = await createImageBitmap(full, 420, 120, 440, 440, { resizeWidth: 256, resizeHeight: 256 }); main.push(performance.now() - t); const r = await ask(b, [b]); if (!r.ok || !r.faces) { say(JSON.stringify(r)); break; } if (i > 3) ms.push(r.ms); } say(`worker inference median ${f(med(ms), 1)} ms; bitmap crop ${f(med(main), 1)} ms`); w.terminate();
-  });
   $('state').textContent = 'Done';
 };

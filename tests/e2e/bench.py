@@ -29,4 +29,12 @@ class Q(http.server.SimpleHTTPRequestHandler):
 s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Q, directory=str(site))); threading.Thread(target=s.serve_forever, daemon=True).start()
 with sync_playwright() as p:
     page = p.chromium.launch(args=['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader']).new_page(); page.goto(f'http://127.0.0.1:{s.server_port}/lab/bench.html')
-    page.wait_for_function("document.getElementById('state').textContent!=='Running'", timeout=1200000); print(page.text_content('#state')); print(page.text_content('#out'))
+    page.wait_for_function("document.getElementById('state').textContent!=='Running'", timeout=1200000); print(page.text_content('#state'))
+    rows = [x.split(',') for x in page.text_content('#out').splitlines()]
+    def rate(kind, at, need, rival):
+        hit = [float(r[at]) >= need and (not rival or float(r[at]) > 0.5 * float(r[at + 2])) for r in rows if kind(r[0])]; return sum(hit) / len(hit)
+    kinds = {'laughter found': lambda k: k == 'laughing', 'speech false hits': lambda k: k == 'speech', 'other false hits': lambda k: k not in ('laughing', 'speech')}
+    print('windows', {n: sum(f(r[0]) for r in rows) for n, f in kinds.items()}); result = {}
+    for name, old, new in (('as recorded', 5, 5), ('quiet, room noise', 8, 11), ('very quiet, room noise', 14, 17)):
+        for rule, col, need, rival in (('V0.7', old, .05, False), ('V0.8', new, .02, True)): result[name, rule] = v = {n: rate(f, col, need, rival) for n, f in kinds.items()}; print(f'{name:24s} {rule}  ' + '  '.join(f'{n} {x:.1%}' for n, x in v.items()))
+    q = result['quiet, room noise', 'V0.8']; raise SystemExit(q['laughter found'] < .4 or q['speech false hits'] > .01 or q['other false hits'] > .05)
