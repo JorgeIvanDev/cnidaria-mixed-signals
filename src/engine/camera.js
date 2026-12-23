@@ -6,7 +6,7 @@
  * and blaming "no face". All times are scan times.
  */
 export class CameraWatch {
-  constructor({ limit = 1.5, patience = 2, attempts = 5 } = {}) { Object.assign(this, { limit, patience, attempts, last: 0, since: null, tries: 0, next: 0, lost: 0, freezes: 0 }); }
+  constructor({ limit = 1.5, patience = 2, attempts = 8 } = {}) { Object.assign(this, { limit, patience, attempts, last: 0, since: null, tries: 0, tried: 0, lost: 0, freezes: 0 }); }
   get frozen() { return this.since !== null; }
   /** A picture arrived. Returns whether to use it: a single picture after a freeze can be the old one shown again. */
   frame(t) {
@@ -16,9 +16,10 @@ export class CameraWatch {
   }
   /** Call often. Returns the number of the restart attempt that is due now, or null. */
   check(t) {
-    if (!this.frozen) { if (t - this.last < this.limit) return null; this.since = this.last; this.freezes++; this.tries = 0; this.next = t; }
-    if (t < this.next || t - this.last < 1 || this.tries >= this.attempts) return null; // a picture just came: do not disturb it
-    this.next = t + this.patience; return ++this.tries;
+    if (!this.frozen) { if (t - this.last < this.limit) return null; this.since = this.last; this.freezes++; this.tries = 0; this.tried = -Infinity; }
+    // A picture just came: do not disturb it. If no other follows within a second, that restart stalled; otherwise give it time.
+    if (t - this.last < 1 || (this.last <= this.tried && t - this.tried < this.patience) || this.tries >= this.attempts) return null;
+    this.tried = t; return ++this.tries;
   }
   /** Whether every attempt was used without success. */
   get lostForGood() { return this.frozen && this.tries >= this.attempts; }

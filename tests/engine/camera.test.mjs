@@ -35,7 +35,12 @@ test('a restart is not attempted at the moment pictures come back', () => {
   const w = new CameraWatch(); play(w, t => t < 5, 8.98); w.frame(8.99); for (let t = 9; t < 9.9; t += 0.02) assert.equal(w.check(t), null); assert.ok(w.frozen); assert.ok(w.check(10.6) > 1);
 });
 
-test('after the last attempt the person can be told', () => { const w = new CameraWatch(), r = play(w, t => t < 2, 30); assert.equal(r.tried.length, 5); assert.ok(w.lostForGood); w.frame(30); w.frame(30.03); assert.ok(!w.lostForGood && !w.frozen); });
+test('a restart that stalls after its first picture is retried within about a second', () => { // WebKit on Linux does this, sometimes three times in a row
+  let next = null; const w = new CameraWatch(), r = play(w, t => t < 5 || t === next || t > 11, 14, (attempt, t) => { next = Math.round((t + 0.2) * 100) / 100; });
+  const gaps = r.tried.slice(1).map((x, i) => x[0] - r.tried[i][0]); assert.ok(gaps.length >= 3 && gaps.every(g => g > 1.1 && g < 1.4), JSON.stringify(r.tried)); assert.ok(!r.used.some(t => t > 5 && t < 11)); assert.ok(r.used.some(t => t > 11));
+});
+
+test('after the last attempt the person can be told', () => { const w = new CameraWatch(), r = play(w, t => t < 2, 30); assert.equal(r.tried.length, 8); assert.ok(w.lostForGood); w.frame(30); w.frame(30.03); assert.ok(!w.lostForGood && !w.frozen); });
 
 test('pixel samples tell new pictures from repeated ones', () => {
   const a = new Uint8ClampedArray(64 * 36 * 4).fill(90), b = a.slice(); assert.equal(differs(a, b), false); b[5000] = 91; assert.equal(differs(a, b), true); assert.equal(differs(null, a), true);
