@@ -274,7 +274,7 @@ function tick() {
 async function look(id) {
   const now = performance.now(), job = scan.next(now, Math.max(0, (live.frameAt - live.startedAt) / 1000), time(), video.videoWidth, video.videoHeight); if (!job) return;
   live.frameReady = false; let r;
-  try { r = await models.vision.run(job.kind, video, job.views, now, job.kind === 'face' && !job.sweep); }
+  try { r = await models.vision.run(job.kind, video, job.views, now, !!job.sweep); }
   catch (e) { if (id === token) { fail(job.kind + ' inference', e); if (scan.pictureFailed(job)) setState(job.kind, 'FAILED'); } return; }
   if (id !== token || !active) return;
   if (overlay.width !== job.width || overlay.height !== job.height) { overlay.width = job.width; overlay.height = job.height; }

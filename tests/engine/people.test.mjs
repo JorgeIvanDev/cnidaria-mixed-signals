@@ -4,7 +4,7 @@ import { PeopleTracker, distinct } from '../../src/engine/people.js';
 import { cropFor, faceBox, fromCrop, headBox, inCrop, tiles } from '../../src/engine/roi.js';
 import { measureFace } from '../../src/engine/face.js';
 import { corroborateGroup } from '../../src/engine/laughter.js';
-import { audit } from './crowd.mjs';
+import { audit, crowd, follow } from './crowd.mjs';
 import { body, face, rng, shapes } from './synthetic.mjs';
 const at = (x, y = 200, size = 80) => ({ x, y, size }), ids = a => a.slots.map(s => s.index), RED = [0.7, -0.1, 0], BLUE = [-0.5, 0.4, -0.1];
 
@@ -18,7 +18,8 @@ test('four moving people keep their slots although detections arrive in random o
 test('numbers run left to right in the mirrored preview, even if someone is missed in the first look', () => {
   assert.deepEqual(ids(new PeopleTracker(2).observe([at(200), at(900)], 0)), [1, 0]);
   const tr = new PeopleTracker(2); assert.deepEqual(ids(tr.observe([at(200)], 0)), [-1, -1]); assert.deepEqual(ids(tr.observe([at(200), at(900)], 0.2)), [1, 0]);
-  const alone = new PeopleTracker(2); alone.observe([at(200)], 0); assert.deepEqual(ids(alone.observe([at(200)], 1.6)), [0, -1]);
+  const alone = new PeopleTracker(2); for (const t of [0, 0.5, 1]) assert.deepEqual(ids(alone.observe([at(200)], t)), [-1, -1]); assert.deepEqual(ids(alone.observe([at(200)], 1.6)), [0, -1]);
+  const slow = new PeopleTracker(2); slow.observe([at(200)], 0); assert.deepEqual(ids(slow.observe([at(200)], 1.6)), [-1, -1], 'a slow device waits for more views'); assert.deepEqual(ids(slow.observe([at(200)], 3.1)), [0, -1], 'but not for ever');
 });
 test('more heads than agreed is a stranger; one person reported twice is not', () => {
   assert.equal(new PeopleTracker(2).observe([at(200), at(500), at(900)], 0).stranger, true); assert.equal(new PeopleTracker(1).observe([at(500), at(515)], 0).stranger, false); assert.equal(distinct([at(500), at(515), at(700)]), 2);
@@ -59,6 +60,13 @@ test('a rough body box keeps a slot alive without replacing a precise face box',
 
 test('audit: restless simulated groups never mix people up unnoticed or get stopped by mistake', () => {
   for (const [n, most, least] of [[2, 0.002, 0.65], [3, 0.002, 0.27], [4, 0.002, 0.1]]) { const a = audit(PeopleTracker, n); assert.ok(a.wrong <= most, `${n} people: ${(100 * a.wrong).toFixed(2)}% silently wrong`); assert.equal(a.falseStops, 0); assert.ok(a.right >= least, `${n} people: only ${(100 * a.right).toFixed(0)}% usable`); }
+});
+test('audit: slow phones, five looks a second in total: seated groups are still measured, and nobody is mixed up', () => { // a fixed one-second memory left 47% and 29%
+  for (const [n, least] of [[3, 0.7], [4, 0.5]]) { const a = audit(PeopleTracker, n, { seated: 1.5, window: 2, rate: 5, scenes: 25 }); assert.equal(a.wrong, 0); assert.equal(a.falseStops, 0); assert.ok(a.right > least, `${n}: ${a.right}`); }
+  const w = audit(PeopleTracker, 2, { window: 2, rate: 5, scenes: 60 }); assert.ok(w.wrong <= 0.005, `walking: ${(100 * w.wrong).toFixed(2)}% silently wrong`);
+});
+test('being still is never proof: someone who sat still, then crosses behind another, stays in doubt or is right', () => { // traced from a failing scene
+  let wrong = 0; for (let seed = 30001; seed <= 30040; seed++) wrong += follow(PeopleTracker, crowd(seed, 2, { alike: 1, window: 2 }), 2).wrong; assert.equal(wrong, 0);
 });
 test('audit: a window on one side does not make similar clothes look like proof', () => { // earlier rules mixed up 4-10% of readings here, unnoticed
   for (const [n, alike] of [[2, 0.3], [2, 1], [3, 1]]) { const a = audit(PeopleTracker, n, { window: 2, alike, scenes: 30 }); assert.ok(a.wrong <= 0.002, `${n} people, alike ${alike}: ${(100 * a.wrong).toFixed(2)}% silently wrong`); assert.equal(a.falseStops, 0); }

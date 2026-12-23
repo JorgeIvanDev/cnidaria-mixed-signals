@@ -40,9 +40,10 @@ export function crowd(seed, count, { seconds = 60, alike = 0.3, restless = 1, se
  * Follows a simulated crowd the way the app does: bodies 4-5 times a second, faces from people's crops in between.
  * Counts readings that reach the right person, the wrong person without any warning, or are flagged or withheld.
  */
-export function follow(Tracker, scene, count, { clothes = true } = {}) {
+export function follow(Tracker, scene, count, { clothes = true, rate = 18 } = {}) { // `rate`: looks per second; 5 is a slow phone
   const tr = new Tracker(count), owner = [], unsure = [], out = { right: 0, wrong: 0, flagged: 0, withheld: 0, falseStops: 0 }; let hits = [];
-  for (let t = 0, k = 0; t < scene.seconds; t += 1 / 18, k++) {
+  tr.paced?.(count * 4 / 3 / rate);
+  for (let t = 0, k = 0; t < scene.seconds; t += 1 / rate, k++) {
     const got = []; let stranger;
     if (k % 4 === 0) {
       const seen = scene.observe(t, { noise: 0.1, sizeNoise: 0.15, rough: true }), a = tr.observe(seen, t); stranger = a.stranger;
@@ -59,7 +60,7 @@ export function follow(Tracker, scene, count, { clothes = true } = {}) {
   return out;
 }
 /** Totals over many random scenes, as shares of all readings. */
-export function audit(Tracker, count, { scenes = 40, first = 1, clothes = true, ...scene } = {}) {
-  const sum = { right: 0, wrong: 0, flagged: 0, withheld: 0, falseStops: 0 }; for (let seed = first; seed < first + scenes; seed++) { const s = follow(Tracker, crowd(seed, count, scene), count, { clothes }); for (const k in sum) sum[k] += s[k]; }
+export function audit(Tracker, count, { scenes = 40, first = 1, clothes = true, rate = 18, ...scene } = {}) {
+  const sum = { right: 0, wrong: 0, flagged: 0, withheld: 0, falseStops: 0 }; for (let seed = first; seed < first + scenes; seed++) { const s = follow(Tracker, crowd(seed, count, scene), count, { clothes, rate }); for (const k in sum) sum[k] += s[k]; }
   const n = sum.right + sum.wrong + sum.flagged + sum.withheld; return { right: sum.right / n, wrong: sum.wrong / n, flagged: sum.flagged / n, withheld: sum.withheld / n, falseStops: sum.falseStops };
 }

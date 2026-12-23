@@ -43,7 +43,7 @@ export class Scan {
     this.available = { face: true, pose: true }; this.interrupted = { video: null, audio: false }; // video: the reason there are no new pictures
     this.frames = { camera: 0, face: 0, faceValid: 0, faceCrops: 0, pose: 0, poseValid: 0 }; this.delays = [];
     this.rows = []; this.waiting = []; this.inFlight = null; this.lastRow = -1; this.rowGap = seconds > 300 ? 0.2 : 0.06; // long scans store less
-    this.swept = -9; this.tile = 0; this.cropCost = 25;
+    this.swept = -9; this.tile = 0; this.cropCost = 25; this.turn = 0.2; // seconds between looks at one person
     this.windows = []; this.quiet = []; this.noise = null; this.noiseTried = false; this.sound = null; this.skipped = 0; this.soundFailures = 0;
     this.blocks = 0; this.silentBlocks = 0; this.clippedBlocks = 0; this.peak = null;
   }
@@ -69,6 +69,7 @@ export class Scan {
     }
     const room = this.background ? Math.max(1, Math.floor(BATCH_MS / this.cropCost)) : 1, turn = known.sort((a, b) => a.p.tried - b.p.tried).slice(0, room);
     // A wrong size guess must not hide a face for good, so repeated misses try wider and tighter crops.
+    for (const { p } of turn) if (p.tried >= 0) this.turn += 0.2 * (Math.min(t - p.tried, 3) - this.turn); this.tracker.paced(this.turn);
     return { views: turn.map(({ p, slot }) => { p.tried = t; return cropFor(slot, [1.8, 1.8, 2.8, 1.3][p.misses % 4]); }) };
   }
   /** Takes the result of a job from `next`. `t` is now; readings are filed under the time the frame was taken. */
@@ -88,7 +89,7 @@ export class Scan {
     const found = [];
     views.forEach((v, n) => { const crop = job.views[n]; v.faces.forEach((f, k) => {
       const points = crop ? fromCrop(f, crop, width, height) : f, box = faceBox(points, width, height), off = crop ? Math.hypot(box.x - crop.x - crop.side / 2, box.y - crop.y - crop.side / 2) / box.size : 0;
-      const twin = found.findIndex(o => Math.hypot(o.box.x - box.x, o.box.y - box.y) < 0.35 * Math.max(o.box.size, box.size)), entry = { points, box, off, shapes: v.shapes[k], matrix: v.matrices[k], clarity: crop && off < 0.6 && box.size > 0.25 * crop.side ? v.clarity : null };
+      const twin = found.findIndex(o => Math.hypot(o.box.x - box.x, o.box.y - box.y) < 0.35 * Math.max(o.box.size, box.size)), entry = { points, box, off, shapes: v.shapes[k], matrix: v.matrices[k], clarity: v.clarity?.[k] ?? null };
       if (twin < 0) found.push(entry); else if (off < found[twin].off) found[twin] = entry;
     }); });
     if (!job.sweep) { this.frames.faceCrops += job.views.length; this.cropCost += 0.2 * (ms / job.views.length - this.cropCost); }
@@ -111,7 +112,7 @@ export class Scan {
   }
   /** Picture quality of a person's face, judged about twice a second. Light changes slowly, so it is held while a face is lost. */
   judge(p, clarity, at) {
-    if (finite(clarity)) { p.clarities.push(clarity); p.clarity = median(p.clarities.slice(at - p.judged > 2 ? -1 : -3)); p.judged = at; } // one odd picture changes nothing
+    if (finite(clarity)) { p.clarities.push(clarity); p.clarity = Math.min(clarity, median(p.clarities.slice(-3))); p.judged = at; } // quick to doubt, slower to trust again
     else if (at - p.judged > 10) p.clarity = null;
     return p.clarity;
   }

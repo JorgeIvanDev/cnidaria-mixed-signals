@@ -9,9 +9,10 @@
 import { median } from './math.js';
 
 export const MAX_PEOPLE = 4;
-const LIVE = 1; // seconds a slot counts as present after it was last seen
+const LIVE = 1; // seconds a slot counts as present after it was last seen, on a device that looks often enough
 const FRESH = 0.5; // seen this recently, so the person cannot also be somewhere else
 const SPEED = 5, SURGE = 8; // fastest head movement considered possible (face sizes per second), and how quickly it can start
+const CALM = 2; // seconds after which someone who stopped moving is no longer expected to leap
 const MARGIN = 0.6; // explanations this close in cost cannot be told apart
 const UNKNOWN = 0.6, EXTRA = 1.2; // cost of calling a head a newcomer, or an extra person when all places are known
 const HIDDEN = 0.55, TOUCH = 0.35; // heads closer than this partly cover each other; closer than this, one hides the other
@@ -30,6 +31,12 @@ const typical = looks => looks[0].map((_, k) => median(looks.map(l => l[k])));
 export const distinct = boxes => boxes.filter((b, i) => !boxes.slice(0, i).some(a => gap(a, b) < 0.5)).length;
 
 /**
+ * How readily someone is expected to move, 0.25-1. Someone who has been sitting still rarely leaps, so a second without
+ * a look is no reason to think that neighbours traded chairs. Matters most on slow devices, where looks are far apart.
+ * It only keeps needless doubts away. It never clears one: still people do get up and walk.
+ */
+const eager = s => Math.min(1, 0.25 + 0.5 * s.lively);
+/**
  * How hard it is to believe that person `s`, last seen as described, is now head `b`. 0 = exactly as expected,
  * around 1 = a sudden strong movement, Infinity = not possible. Measured in face sizes.
  */
@@ -39,7 +46,7 @@ function strain(s, b, t) {
   if (gap(s, b) + resize > 0.9 + SPEED * dt) return Infinity;
   // People tend to keep going the way they were going, but may stop or turn.
   const ahead = { x: s.x + s.vx * s.size * Math.min(dt, 0.6), y: s.y + s.vy * s.size * Math.min(dt, 0.6), size: s.size };
-  return (gap(ahead, b) + resize) / (noise + 0.5 * glide + Math.min(SPEED * dt, SURGE / 2 * dt * dt));
+  return (gap(ahead, b) + resize) / (noise + 0.5 * glide + eager(s) * Math.min(SPEED * dt, SURGE / 2 * dt * dt));
 }
 /** Cheapest way to give each place to a different person, how much better it is than the runner-up, and all plans. */
 function match(places, people, price) {
@@ -53,9 +60,12 @@ export class PeopleTracker {
     this.looks = Array.from({ length: count }, () => []); // recent clothing colours, only from unobstructed views
     this.knots = [];
     this.unsure = new Set(); // slots already reported as unsure
-    this.met = null; // when the first head was seen
+    this.met = null; this.greeted = 0; // when the first head was seen, and in how many whole views since
+    this.hold = LIVE; // longer on slow devices, see `paced`
   }
-  live(i, t) { const s = this.slots[i]; return s && t - s.t <= LIVE ? s : null; }
+  /** `turn`: seconds between two looks at the same person. One missed look must not make someone count as gone. */
+  paced(turn) { this.hold = Math.min(2.5, Math.max(LIVE, 2.5 * turn)); }
+  live(i, t) { const s = this.slots[i]; return s && t - s.t <= this.hold ? s : null; }
   fresh(i, t) { const s = this.slots[i]; return s && t - s.t <= FRESH ? s : null; }
   indices() { return this.slots.map((_, i) => i); }
 
@@ -66,8 +76,9 @@ export class PeopleTracker {
   /** Every way to match known people with these heads, with its cost. At most 501 for 4 people and 5 heads. */
   explain(boxes, t, sees) {
     const known = this.indices().filter(i => this.slots[i]), spare = known.length < this.slots.length ? UNKNOWN : EXTRA, plans = [];
-    // Not seeing someone is surprising if they were there a moment ago and this view should show them.
-    const missing = i => sees(this.slots[i]) * Math.max(0.1, 1 - (t - this.slots[i].t) / 0.6);
+    // Not seeing someone is surprising if they were there a moment ago and this view should show them, and for longer
+    // while everyone around is still. When someone nearby moves, they may simply have stepped in front.
+    const missing = i => sees(this.slots[i]) * Math.max(0.1, 1 - (t - this.slots[i].t) / 0.6 * Math.max(...known.filter(j => gap(this.slots[i], this.slots[j]) < 3).map(j => eager(this.slots[j]))));
     const search = (n, used, cost, map) => {
       if (n === known.length) { plans.push({ cost: cost + spare * (boxes.length - used.length), map }); return; }
       const i = known[n]; search(n + 1, used, cost + missing(i), map);
@@ -91,8 +102,8 @@ export class PeopleTracker {
     const elsewhere = all.filter(i => out[i].index < 0 && this.fresh(i, t) && !left.some(x => this.strain(i, { ...x.b, size: this.slots[i].size }, t) < Infinity)).length;
     const stranger = distinct(boxes) + (this.knots.length ? 0 : elsewhere) > all.length;
     // Numbers run left to right as seen in the preview, so give everyone a moment to be seen together first.
-    if (boxes.length) this.met ??= t;
-    const settling = this.slots.every(s => !s) && boxes.length < all.length && t - (this.met ?? t) < 1.5;
+    if (boxes.length) this.met ??= t; if (fill && boxes.length) this.greeted++;
+    const wait = t - (this.met ?? t), settling = this.slots.every(s => !s) && boxes.length < all.length && (wait < 1.5 || this.greeted < 4 && wait < 3); // slow devices need longer for a few views
     if (fill && !settling) for (const { f } of left) { const i = all.find(j => !this.slots[j] && out[j].index < 0); if (i === undefined) break; out[i] = { index: f, first: true }; }
     out.forEach((o, i) => { if (o.index >= 0) this.update(i, boxes[o.index], t); });
     return { slots: out, stranger };
@@ -102,8 +113,9 @@ export class PeopleTracker {
     if (old && dt < LIVE) { // smoothed velocity, so detector noise does not look like movement
       const k = Math.min(1, dt / 0.4); vx = old.vx + k * ((x - old.x) / size / Math.max(dt, 0.05) - old.vx); vy = old.vy + k * ((y - old.y) / size / Math.max(dt, 0.05) - old.vy);
     }
+    const jitter = (rough ? 0.25 : 0.08) / Math.max(dt, 0.05), lively = Math.max(Math.hypot(vx, vy) - jitter, (old?.lively ?? SPEED) * Math.exp(-dt / CALM)); // quick to rise, slow to fall
     // A precise face box is better than a body-derived one; let the latter only keep the slot alive.
-    this.slots[i] = rough && old && !old.rough && dt < FRESH && gap(old, box) < 0.5 ? { ...old, t } : { x, y, size, rough, t, vx, vy };
+    this.slots[i] = rough && old && !old.rough && dt < FRESH && gap(old, box) < 0.5 ? { ...old, t } : { x, y, size, rough, t, vx, vy, lively };
   }
 
   /** Clothing colour of slot i, from a view of the body. Ignored while anyone stands close enough to cover it. */
@@ -148,7 +160,7 @@ export class PeopleTracker {
   /** After a brief doubt, once everyone is seen in one picture again: could they have traded places? The map, if not. */
   follow(k, here, t) {
     if (k.members.size < 2 || here.length < k.members.size || t <= k.since || here.some(i => this.slots[i].t !== t || t - k.before.get(i).t > BRIEF) || here.some(i => here.some(j => i < j && gap(this.slots[i], this.slots[j]) < TOUCH))) return null;
-    const { best, lead } = match(here, [...k.members], (place, person) => strain(k.before.get(person), this.slots[place], t));
+    const { best, lead } = match(here, [...k.members], (place, person) => strain({ ...k.before.get(person), lively: SPEED }, this.slots[place], t));
     return lead > MARGIN && best.cost < here.length ? best.map : null;
   }
   /** Which known person's clothing is at each visible place? Returns a Map from place to person, only certain ones. */

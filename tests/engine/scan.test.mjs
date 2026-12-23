@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { owners, simulate, talking } from './world.mjs';
 import { exportData, reportText } from '../../src/engine/report.js';
 import { Scan } from '../../src/engine/scan.js';
+import { median } from '../../src/engine/math.js';
 const RED = [0.7, -0.1, 0], BLUE = [-0.5, 0.4, -0.1], GREEN = [-0.4, -0.3, 0], WHITE = [0, 0, 0.5], finite = Number.isFinite;
 const ease = u => { u = Math.min(1, Math.max(0, u)); return u * u * (3 - 2 * u); };
 /** Path through [time, position, duration] steps. */
@@ -36,6 +37,10 @@ test('same clothes and light from one side: trading places behind each other is 
     const { scan } = simulate([{ x: via([0, 950], [8, 640, 2], [13, end[0], 2]), size: 110, look: BLUE }, { x: via([0, 350], [8, 640, 2], [13, end[1], 2]), size: 90, look: BLUE }], { sound: false, seed, window, seconds: 24 }), all = owners(scan);
     assert.ok(all.every(o => !o.wrong), JSON.stringify([window, end, seed, all])); assert.ok(all.every(o => o.unsure > 40), JSON.stringify(all));
   }
+});
+test('four people on a slow phone, one look at a time: nobody is left out', () => { // before, one person could get 3 readings while another got 30
+  for (const miss of [0.02, 0.15]) for (let seed = 1; seed <= 4; seed++) { const { scan } = simulate([1100, 790, 490, 180].map(x => ({ x, size: 48 })), { sound: false, seconds: 30, seed, miss, faceMs: 39, poseMs: 200, background: false, fps: 6 }), own = scan.people.map(p => p.rows.filter(r => finite(r.headTilt) && !r.unsure).map(r => r.headTilt)), n = own.map(x => x.length);
+    assert.ok(Math.min(...n) >= 12 && Math.min(...n) > 0.4 * Math.max(...n), JSON.stringify([miss, seed, n])); own.forEach(x => { const m = median(x); assert.ok(x.every(v => Math.abs(v - m) < 5), 'one place, one person'); }); }
 });
 test('strangers: discarded at once, and the scan ends', () => {
   for (const [people, agreed, why] of [[[{ x: 700, size: 130 }, { x: 300, size: 110, from: 8 }], 1, /second person/], [[{ x: 900, size: 100 }, { x: 500, size: 100 }, { x: 200, size: 100, from: 8 }], 2, /More people/]]) { const { scan, ended } = simulate(people, { agreed, sound: false }); assert.match(scan.ended, why); assert.ok(ended > 8 && ended < 9.5, ended); assert.ok(owners(scan).every(o => !o.wrong)); }

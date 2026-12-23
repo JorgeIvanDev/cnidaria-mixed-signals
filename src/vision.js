@@ -40,11 +40,11 @@ export class Vision {
     if (x1 - x0 > 1 && y1 - y0 > 1) g.drawImage(video, x0, y0, x1 - x0, y1 - y0, (x0 - crop.x) * k, (y0 - crop.y) * k, (x1 - x0) * k, (y1 - y0) * k);
     return c;
   }
-  /** `views`: crops {x, y, side}, or null for the whole frame, all copied from the same camera frame. `aimed`: each crop is centred on a known face. */
-  async run(kind, video, views, now, aimed = false) {
+  /** `views`: crops {x, y, side}, or null for the whole frame, all copied from the same camera frame. `fresh`: judge picture quality now, because faces may turn up anywhere. */
+  async run(kind, video, views, now, fresh = false) {
     this.busy = true;
     try {
-      const copies = views.map((v, n) => this.copy(video, v, n)), judge = aimed && now - this.judged > 500, scales = judge ? views.map(v => FACE_INPUT / v.side) : null; if (judge) this.judged = now; // light changes slowly
+      const copies = views.map((v, n) => this.copy(video, v, n)), judge = kind === 'face' && (fresh || now - this.judged > 500), scales = judge ? views.map(v => v ? FACE_INPUT / v.side : 1) : null; if (judge) this.judged = now; // light changes slowly
       if (this.where === 'main') return core.run(kind, copies, now, scales);
       return await this.ask({ type: 'run', kind, images: await Promise.all(copies.map(c => createImageBitmap(c))), now, scales }, 8000);
     } finally { this.busy = false; }
