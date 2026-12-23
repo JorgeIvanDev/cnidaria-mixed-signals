@@ -1,5 +1,6 @@
 // Stand-ins for the MediaPipe bundles. They look at the PIXELS: a head is found by its hair colour, and only if it is
-// large enough in the picture it was given, as with the real detector (tests/e2e/lab.py). Checks plumbing, not accuracy.
+// large enough in the picture it was given and mostly uncovered, as with the real detector (tests/e2e/lab.py). Checks
+// plumbing, not accuracy.
 import { body, face, matrix, shapes } from 'BASE/tests/engine/synthetic.mjs';
 const cfg = CONFIG, HAIR = [[110, 20, 20], [20, 95, 35], [25, 35, 130], [105, 20, 110], [110, 95, 15]], ROLL = [10, -10, 20, -20, 0], inPage = typeof window !== 'undefined';
 const spin = ms => { const e = performance.now() + (ms || 0); while (performance.now() < e); }; let calls = 0, g;
@@ -7,9 +8,9 @@ function heads(image, least) {
   spin(0); const w = image.videoWidth || image.width, h = image.videoHeight || image.height;
   if (!g || g.canvas.width !== w || g.canvas.height !== h) g = (typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(w, h) : Object.assign(document.createElement('canvas'), { width: w, height: h })).getContext('2d', { willReadFrequently: true });
   g.drawImage(image, 0, 0); const d = g.getImageData(0, 0, w, h).data, step = w > 600 ? 2 : 1, out = [];
-  const B = HAIR.map(() => ({ x0: 1e9, x1: -1, y0: 1e9, n: 0 }));
-  for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) { const i = (y * w + x) * 4; for (let k = 0; k < 5; k++) if (Math.abs(d[i] - HAIR[k][0]) + Math.abs(d[i + 1] - HAIR[k][1]) + Math.abs(d[i + 2] - HAIR[k][2]) < 36) { const b = B[k]; b.x0 = Math.min(b.x0, x); b.x1 = Math.max(b.x1, x); b.y0 = Math.min(b.y0, y); b.n++; } }
-  B.forEach((b, k) => { const u = (b.x1 - b.x0) / 113; if (b.n < 25 || u * 96 < least * w) return; const r = ROLL[k] * Math.PI / 180, x = (b.x0 + b.x1) / 2 - 18 * u * Math.sin(r), y = b.y0 + 78 * u; let m = 0; for (let q = 10 * u; q < 60 * u; q++) { const i = (Math.round(y + q * Math.cos(r)) * w + Math.round(x - q * Math.sin(r))) * 4; if (d[i] < 95 && d[i] > 35 && d[i + 1] < 40 && d[i + 2] < 45) m++; } out.push({ k, x, y, u, open: m / (u * 34), w, h }); });
+  const B = HAIR.map(() => ({ x0: 1e9, x1: -1, y0: 1e9, y1: -1, n: 0 }));
+  for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) { const i = (y * w + x) * 4; for (let k = 0; k < 5; k++) if (Math.abs(d[i] - HAIR[k][0]) + Math.abs(d[i + 1] - HAIR[k][1]) + Math.abs(d[i + 2] - HAIR[k][2]) < 36) { const b = B[k]; b.x0 = Math.min(b.x0, x); b.x1 = Math.max(b.x1, x); b.y0 = Math.min(b.y0, y); b.y1 = Math.max(b.y1, y); b.n++; } }
+  B.forEach((b, k) => { const u = (b.x1 - b.x0) / 113; if (b.n < 25 || u * 96 < least * w || b.x1 - b.x0 < 1.15 * (b.y1 - b.y0)) return; /* a whole head of hair is 1.3 to 1.7 times as wide as high; a strip beside someone else's head is narrower */ const r = ROLL[k] * Math.PI / 180, x = (b.x0 + b.x1) / 2 - 18 * u * Math.sin(r), y = b.y0 + 78 * u; let m = 0; for (let q = 10 * u; q < 60 * u; q++) { const i = (Math.round(y + q * Math.cos(r)) * w + Math.round(x - q * Math.sin(r))) * 4; if (d[i] < 95 && d[i] > 35 && d[i + 1] < 40 && d[i + 2] < 45) m++; } out.push({ k, x, y, u, open: m / (u * 34), w, h }); });
   return out.sort(() => Math.random() - 0.5);
 }
 export const FilesetResolver = { forAudioTasks: async () => ({}), forVisionTasks: async () => { await new Promise(r => setTimeout(r, cfg.loadMs || 0)); return {}; } };
