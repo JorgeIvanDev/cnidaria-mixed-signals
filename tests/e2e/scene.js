@@ -7,7 +7,7 @@ export const speaking = t => t > 6 && Math.sin(t * 7.3) + Math.sin(t * 4.1 + 1) 
 // path: [[from second, to second, new x], …]
 const place = (p, t) => { let x = p.x; for (const [a, b, to] of p.path || []) x += (to - x) * Math.min(1, Math.max(0, (t - a) / (b - a))); return x; };
 let still = null;
-navigator.mediaDevices.getUserMedia = async want => {
+const fake = async want => {
   window.__asked = want; const W = cfg.w || 1280, H = cfg.h || 720, c = Object.assign(document.createElement('canvas'), { width: W, height: H }), g = c.getContext('2d');
   const paint = () => { const t = clock(); scene(g, W, H); cfg.people.forEach((p, i) => { if (t < (p.from || 0) || t >= (p.until ?? 1e9)) return; const laugh = p.laughs && t > 16 && t < 24, h = p.h || 460; drawPerson(g, { x: place(p, t) * W, y: (p.y ?? 0.2) * H, h, hair: HAIR[i], roll: ROLL[i], shirt: p.shirt, mouth: laugh ? 0.9 : p.talks && speaking(t) ? 0.7 : 0.05, lid: 1 }); }); };
   paint(); clearInterval(still); still = setInterval(paint, 33);
@@ -18,3 +18,5 @@ navigator.mediaDevices.getUserMedia = async want => {
   setInterval(() => { const t = clock(); gate.gain.setTargetAtTime(cfg.people.some(p => p.talks) && speaking(t) ? 0.6 : 0, A.currentTime, 0.01); }, 15);
   stream.addTrack(out.stream.getAudioTracks()[0]); return stream;
 };
+// On the prototype: WebKit can discard an override set on navigator.mediaDevices itself, and then asks for a real camera.
+Object.defineProperty(MediaDevices.prototype, 'getUserMedia', { value: fake, configurable: true });

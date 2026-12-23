@@ -4,7 +4,7 @@ export const VISION_RUNTIME = core.VISION_RUNTIME;
 const FACE_INPUT = 256, STALLED = 60000; // px; ms without progress while loading
 
 export class Vision {
-  constructor() { this.worker = null; this.wait = new Map(); this.id = 0; this.where = null; this.reason = null; this.busy = false; this.canvases = []; }
+  constructor() { this.judged = -1e9; this.worker = null; this.wait = new Map(); this.id = 0; this.where = null; this.reason = null; this.busy = false; this.canvases = []; }
   /** `stage` is told what is being loaded, so a slow download looks different from a hang. */
   async init(count, stage = () => {}) {
     if (this.where !== 'main') try {
@@ -44,8 +44,9 @@ export class Vision {
   async run(kind, video, views, now) {
     this.busy = true;
     try {
-      const copies = views.map((v, n) => this.copy(video, v, n)); if (this.where === 'main') return core.run(kind, copies, now);
-      return await this.ask({ type: 'run', kind, images: await Promise.all(copies.map(c => createImageBitmap(c))), now }, 8000);
+      const copies = views.map((v, n) => this.copy(video, v, n)), judge = kind === 'face' && views[0] && now - this.judged > 500, scales = judge ? views.map(v => FACE_INPUT / v.side) : null; if (judge) this.judged = now; // light changes slowly
+      if (this.where === 'main') return core.run(kind, copies, now, scales);
+      return await this.ask({ type: 'run', kind, images: await Promise.all(copies.map(c => createImageBitmap(c))), now, scales }, 8000);
     } finally { this.busy = false; }
   }
   close() { this.worker?.terminate(); this.worker = null; this.wait.clear(); if (this.where === 'main') core.close(); this.where = null; }

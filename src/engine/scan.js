@@ -17,7 +17,7 @@ export const CALIBRATION_SECONDS = 5;
 const SWEEP = 1; // how often the whole scene is searched for faces
 const SMALLEST = 0.12; // the face detector misses faces smaller than this share of the picture it is given
 const BATCH_MS = 150; // most time spent on faces from one camera frame, when working in the background
-const PITCH_BLOCK = 4096;
+const PITCH_BLOCK = 4096, SOUND_WAIT = 0.6; // samples; seconds a row waits for the sound of its moment
 const round3 = x => Math.round(x * 1000) / 1000;
 
 class Person {
@@ -179,7 +179,7 @@ export class Scan {
     while (this.waiting.length) {
       const row = this.waiting[0], block = this.interrupted.audio ? null : this.sound?.history.around(row.t, PITCH_BLOCK);
       // Wait for the sound of that moment, and for any frame still being processed that was taken earlier.
-      if (!force && ((row.t > pending) || (!block && !this.interrupted.audio && t - row.t < 0.4))) return;
+      if (!force && ((row.t > pending) || (!block && !this.interrupted.audio && t - row.t < SOUND_WAIT))) return;
       this.waiting.shift(); this.listen(block).into(row); this.store(row, t);
     }
   }

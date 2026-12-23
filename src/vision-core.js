@@ -22,17 +22,34 @@ export async function init(count, blank, stage = () => {}) {
   return { face: !!face, pose: !!pose, mesh, errors };
 }
 
-/** `images`: for faces, one or more views of the same frame; for bodies, the whole frame. */
-export function run(kind, images, now) {
+/**
+ * `images`: for faces, one or more views of the same frame; for bodies, the whole frame. `scales`: how many picture
+ * pixels stand for one camera pixel in each face view, when its picture quality should be judged as well.
+ */
+export function run(kind, images, now, scales = null) {
   const start = performance.now();
   if (kind === 'face') {
-    const views = images.map(image => { const r = face.detect(image); return { faces: r.faceLandmarks || [], shapes: (r.faceBlendshapes || []).map(b => b.categories.map(c => ({ categoryName: c.categoryName, score: c.score }))), matrices: (r.facialTransformationMatrixes || []).map(m => ({ data: Array.from(m.data) })) }; });
-    return { views, ms: performance.now() - start };
+    const views = images.map(image => { const r = face.detect(image); return { faces: r.faceLandmarks || [], shapes: (r.faceBlendshapes || []).map(b => b.categories.map(c => ({ categoryName: c.categoryName, score: c.score }))), matrices: (r.facialTransformationMatrixes || []).map(m => ({ data: Array.from(m.data) })) }; }), ms = performance.now() - start;
+    if (scales) views.forEach((v, n) => { if (scales[n]) v.light = light(images[n], scales[n]); });
+    return { views, ms };
   }
   stamp = Math.max(stamp + 1, now); const r = pose.detectForVideo(images[0], stamp), poses = r.landmarks || [];
   return { poses, worlds: r.worldLandmarks || [], looks: poses.length ? clothing(images[0], poses) : [], ms: performance.now() - start };
 }
 
+let sheet = null;
+/**
+ * How good the picture of a face is: average brightness (0-255), and how far its detail stands above camera noise.
+ * Dark pictures shift the model's readings even when the face is large, so the engine needs to know.
+ */
+export function light(image, scale) {
+  const N = 128, a = 64; sheet ||= typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(N, N) : Object.assign(document.createElement('canvas'), { width: N, height: N });
+  const g = sheet.getContext('2d', { willReadFrequently: true }); g.drawImage(image, a, a, N, N, 0, 0, N, N); // the middle of the crop, at its own size
+  const d = g.getImageData(0, 0, N, N).data, L = (x, y) => { const i = (y * N + x) * 4; return 0.3 * d[i] + 0.59 * d[i + 1] + 0.11 * d[i + 2]; }, step = Math.max(1, Math.round(scale)), rough = []; let n = 0, sum = 0, squares = 0;
+  for (let y = 0; y < N; y += 3) for (let x = 0; x < N; x += 3) { const v = L(x, y); n++; sum += v; squares += v * v; if (x + 2 * step < N) rough.push(Math.abs(v - 2 * L(x + step, y) + L(x + 2 * step, y))); }
+  const mean = sum / n, noise = rough.sort((p, q) => p - q)[rough.length >> 1] / (0.6745 * Math.sqrt(6)), spread = Math.sqrt(Math.max(0, squares / n - mean * mean - noise * noise));
+  return { mean: Math.round(mean), clarity: Math.round(10 * spread / Math.max(noise, 0.5)) / 10 };
+}
 /**
  * Average clothing colour on each chest, as three numbers that change little with brightness. Used only to tell
  * participants apart after they cross; it stays in memory, is not a face or body measurement, and is never reported.

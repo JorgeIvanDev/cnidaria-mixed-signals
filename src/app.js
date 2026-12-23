@@ -190,11 +190,12 @@ async function connectAudio(me, id) {
     src.connect(node); node.connect(mute); me.nodes.push(node); settings.capture = 'AudioWorklet';
   } catch (e) {
     if (id !== token) return;
-    const node = ac.createScriptProcessor(4096, 1, 1); let expected = 0;
+    // This old interface runs on the page itself, so a large block is needed to survive slow vision frames.
+    const size = 8192, node = ac.createScriptProcessor(size, 1, 1); let expected = 0;
     node.onaudioprocess = ev => {
       // playbackTime jitters, and some WebKit versions omit it: trust it only for jumps of half a block or more.
-      const at = Math.round(ev.playbackTime * ac.sampleRate); if (Math.abs(at - expected) > 2048) expected = at;
-      receive(new Float32Array(ev.inputBuffer.getChannelData(0)), expected); expected += 4096;
+      const at = Math.round(ev.playbackTime * ac.sampleRate); if (Math.abs(at - expected) > size / 2) expected = at;
+      receive(new Float32Array(ev.inputBuffer.getChannelData(0)), expected); expected += size;
     };
     src.connect(node); node.connect(mute); me.nodes.push(node); settings.capture = 'ScriptProcessor';
     log('AudioWorklet unavailable (' + e.message + '); using fallback capture.');
