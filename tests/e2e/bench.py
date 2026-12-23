@@ -14,7 +14,9 @@ def add(raw, suffix, label, fold):
     n = f'{len(index)}.wav'; src = site / ('t' + suffix); src.write_bytes(raw); subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', src, '-ac', '1', '-ar', '16000', '-t', '7', '-map_metadata', '-1', '-fflags', '+bitexact', '-c:a', 'pcm_s16le', bench / n], check=True); index.append({'file': n, 'label': label, 'fold': fold})
 for r in csv.DictReader(io.StringIO(get(ESC + 'meta/esc50.csv').decode())):
     c = r['category']
-    if seen.get(c, 0) < want.get(c, 0): seen[c] = seen.get(c, 0) + 1; add(get(ESC + 'audio/' + r['filename']), '.wav', c, int(r['fold']))
+    if seen.get((c, r['fold']), 0) < want.get(c, 0) // 5: seen[c, r['fold']] = seen.get((c, r['fold']), 0) + 1; # same share from every fold
+    else: continue
+    add(get(ESC + 'audio/' + r['filename']), '.wav', c, int(r['fold']))
 speakers = {}
 with tarfile.open(fileobj=io.BytesIO(get(*[h + '/resources/31/dev-clean-2.tar.gz' for h in ('https://www.openslr.org', 'https://openslr.trmal.net', 'https://us.openslr.org', 'https://openslr.elda.org')]))) as t:
     for m in t:
