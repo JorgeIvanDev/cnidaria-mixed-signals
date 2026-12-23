@@ -1,4 +1,6 @@
-import { babble, drawFace, drawPerson, giggle, scene } from './synth.js';
+import { babble, drawFace, drawPerson, giggle, rng, scene } from './synth.js';
+import { measureFace } from '../engine/face.js';
+import { cropFor, fromCrop } from '../engine/roi.js';
 const A = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-audio@0.10.22-rc.20250304', V = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21', M = 'https://storage.googleapis.com/mediapipe-models/';
 const $ = id => document.getElementById(id), say = s => { $('out').textContent += s + '\n'; }, pause = () => new Promise(r => setTimeout(r, 10));
 const f = (x, d = 2) => Number.isFinite(x) ? x.toFixed(d) : '-', med = a => { const b = [...a].sort((x, y) => x - y); return b[b.length >> 1]; };
@@ -18,7 +20,7 @@ $('run').onclick = async () => {
     for (const [name, make] of [['giggle', giggle], ['babble', babble]]) for (const gain of [1, 0.1, 0.03, 0.01]) { const raw = [], nor = []; for (let seed = 1; seed <= 8; seed++) { const x = make(0.975, { seed, f0: name === 'giggle' ? 260 + seed * 25 : 100 + seed * 15 }); raw.push(look(x.map(v => v * gain))); nor.push(look(x)); } say(`${name} gain ${gain}: raw laugh med ${f(med(raw.map(q => q.l)), 3)} speech ${f(med(raw.map(q => q.s)), 3)} top ${raw.map(q => q.top).slice(0, 4)} | normalised laugh ${f(med(nor.map(q => q.l)), 3)} speech ${f(med(nor.map(q => q.s)), 3)}`); }
   });
   await sect('V0 load vision', async () => { const t = performance.now(); vis = await import(V + '/+esm'); files = await vis.FilesetResolver.forVisionTasks(V + '/wasm'); img = await vis.FaceLandmarker.createFromOptions(files, faceOpts({ runningMode: 'IMAGE', numFaces: 2 })); say(`loaded in ${f(performance.now() - t, 0)} ms`); });
-  const full = canvas(1280, 720), c = full.getContext('2d'), crop = canvas(256, 256), k = crop.getContext('2d');
+  const full = canvas(1280, 720), c = full.getContext('2d', { willReadFrequently: true }), crop = canvas(256, 256), k = crop.getContext('2d'), k2 = k;
   const cut = (x, y, side) => { k.fillStyle = '#888'; k.fillRect(0, 0, 256, 256); k.drawImage(full, x - side / 2, y - side / 2, side, side, 0, 0, 256, 256); };
   await sect('V1 smallest drawn face found: full 1280x720 frame vs 256 px crop', async () => {
     for (const size of [320, 200, 140, 100, 70, 50, 36, 26, 18]) { scene(c, 1280, 720); drawFace(c, { x: 640, y: 330, size }); const a = img.detect(full).faceLandmarks.length; cut(640, 330, size * 2.2); const b = img.detect(crop).faceLandmarks.length; say(`${size}px: full ${a ? 'yes' : 'NO'}  crop ${b ? 'yes' : 'NO'}`); }
@@ -42,6 +44,20 @@ $('run').onclick = async () => {
     for (const h of [640, 480, 340, 240, 160]) { scene(c, 1280, 720); const y = 360 - h * 0.4; drawPerson(c, { x: 640, y, h }); const t = performance.now(), r = pose.detect(full).landmarks, ms = performance.now() - t; const p = r[0], fc = img.detect(full).faceLandmarks.length; let cr = '-'; if (p) { cut(p[0].x * 1280, p[0].y * 720, h * 0.23); cr = img.detect(crop).faceLandmarks.length ? 'yes' : 'NO'; } say(`body ${h}px (face ${Math.round(h / 7.5 * 0.78)}px): poses ${r.length}, nose error ${p ? f(Math.hypot(p[0].x * 1280 - 640, p[0].y * 720 - y), 0) + 'px' : '-'}, face in full frame ${fc ? 'yes' : 'NO'}, face via pose crop ${cr}, ${f(ms, 0)} ms`); }
     scene(c, 1280, 720); [180, 480, 790, 1100].forEach((x, i) => drawPerson(c, { x, y: 130, h: 460, shirt: ['#3f6d9c', '#9c4a3f', '#4c8a55', '#8a7a3a'][i] })); const t = performance.now(), r = pose.detect(full).landmarks; say(`4 people: poses ${r.length} at x ${r.map(p => Math.round(p[0].x * 1280))}, faces full frame ${img.detect(full).faceLandmarks.length}, ${f(performance.now() - t, 0)} ms`); pose.close();
     $('view').getContext('2d').drawImage(full, 0, 0, 640, 360);
+  });
+  await sect('V6 engine readings from poor pictures: drawn tilt 12, iris 0.10, mouth fixed; mean and spread over 10 pictures', async () => {
+    const r = rng(5), soft = canvas(400, 400), sc = soft.getContext('2d'), G = 0.4, clean = {};
+    const spoil = (x, y, side, kind) => { // changes the picture around the face the way a weak camera does
+      const a = Math.round(x - side / 2), b = Math.round(y - side / 2), n = Math.round(side); if (kind === 'clean') return;
+      if (kind === 'soft') { const m = Math.max(8, Math.round(n * 0.55)); if (soft.width < m) soft.width = soft.height = m; sc.drawImage(full, a, b, n, n, 0, 0, m, m); c.drawImage(soft, 0, 0, m, m, a, b, n, n); }
+      const d = c.getImageData(a, b, n, n), dark = kind === 'dark' ? 0.3 : 1, amp = kind === 'soft' ? 6 : 14; for (let i = 0; i < d.data.length; i += 4) for (let k = 0; k < 3; k++) d.data[i + k] = d.data[i + k] * dark + (r() + r() + r() - 1.5) * 2 * amp; c.putImageData(d, a, b);
+    };
+    say('face  picture  found  eye px | tilt mean/spread  turn  nod | iris mean/spread (conf) | mouth mean/spread');
+    for (const size of [200, 120, 90, 67, 50, 40, 30, 22]) for (const kind of ['clean', 'noisy', 'soft', 'dark']) {
+      const got = []; for (let k = 0; k < (kind === 'clean' ? 3 : 10); k++) { const x = 640 + 3 * r(), y = 330 + 3 * r(); scene(c, 1280, 720); drawFace(c, { x, y, size, roll: 12, gazeX: G, mouth: 0.3 }); const box = cropFor({ x, y, size: size * 1.28 }); spoil(x, y, box.side + 8, kind); k2.fillRect(0, 0, 256, 256); k2.drawImage(full, box.x, box.y, box.side, box.side, 0, 0, 256, 256); const q = img.detect(crop); if (q.faceLandmarks[0]) got.push(measureFace(fromCrop(q.faceLandmarks[0], box, 1280, 720), 1280, 720, q.faceBlendshapes[0].categories, q.facialTransformationMatrixes[0], true)); }
+      const stat = key => { const v = got.map(m => m.raw?.[key] ?? m.values[key]).filter(Number.isFinite); if (!v.length) return ['-', '-']; const m = v.reduce((a, b) => a + b, 0) / v.length; return [m, Math.sqrt(v.reduce((a, b) => a + (b - m) ** 2, 0) / v.length)]; }, [t, y, p, i, o] = ['headTilt', 'headYaw', 'headPitch', 'irisOffset', 'mouthOpen'].map(stat), conf = med(got.map(m => m.q.irisOffset ?? 0).concat(0)), n = (v, d) => typeof v === 'number' ? v.toFixed(d) : v;
+      say(`${size}px ${kind.padEnd(5)} ${got.length}/${kind === 'clean' ? 3 : 10}  ${n(size * 0.22, 0)} | ${n(t[0], 1)}/${n(t[1], 1)}  ${n(y[0], 1)}/${n(y[1], 1)}  ${n(p[0], 1)}/${n(p[1], 1)} | ${n(i[0], 3)}/${n(i[1], 3)} (${n(conf, 2)}) | ${n(o[0], 3)}/${n(o[1], 3)}`);
+    }
   });
   $('state').textContent = 'Done';
 };

@@ -4,11 +4,12 @@ import { drawPerson, scene, voiceTrack } from '/src/lab/synth.js';
 export const HAIR = ['rgb(110,20,20)', 'rgb(20,95,35)', 'rgb(25,35,130)', 'rgb(105,20,110)', 'rgb(110,95,15)'], ROLL = [10, -10, 20, -20, 0];
 const cfg = window.__scene; const clock = () => window.__t0 ? (performance.now() - window.__t0) / 1000 : 0;
 export const speaking = t => t > 6 && Math.sin(t * 7.3) + Math.sin(t * 4.1 + 1) > 0.55; // irregular, so the delay is unambiguous
-const place = (p, t) => { if (!p.move) return p.x; const [a, b, x] = p.move; return p.x + (x - p.x) * Math.min(1, Math.max(0, (t - a) / (b - a))); };
+// path: [[from second, to second, new x], …]
+const place = (p, t) => { let x = p.x; for (const [a, b, to] of p.path || []) x += (to - x) * Math.min(1, Math.max(0, (t - a) / (b - a))); return x; };
 let still = null;
 navigator.mediaDevices.getUserMedia = async want => {
   window.__asked = want; const W = cfg.w || 1280, H = cfg.h || 720, c = Object.assign(document.createElement('canvas'), { width: W, height: H }), g = c.getContext('2d');
-  const paint = () => { const t = clock(); scene(g, W, H); cfg.people.forEach((p, i) => { if (t < (p.from || 0) || t >= (p.until ?? 1e9)) return; const laugh = p.laughs && t > 16 && t < 24, h = p.h || 460; drawPerson(g, { x: place(p, t) * W, y: (p.y ?? 0.2) * H, h, hair: HAIR[i], roll: ROLL[i], mouth: laugh ? 0.9 : p.talks && speaking(t) ? 0.7 : 0.05, lid: 1 }); }); };
+  const paint = () => { const t = clock(); scene(g, W, H); cfg.people.forEach((p, i) => { if (t < (p.from || 0) || t >= (p.until ?? 1e9)) return; const laugh = p.laughs && t > 16 && t < 24, h = p.h || 460; drawPerson(g, { x: place(p, t) * W, y: (p.y ?? 0.2) * H, h, hair: HAIR[i], roll: ROLL[i], shirt: p.shirt, mouth: laugh ? 0.9 : p.talks && speaking(t) ? 0.7 : 0.05, lid: 1 }); }); };
   paint(); clearInterval(still); still = setInterval(paint, 33);
   const stream = c.captureStream(30), A = new (window.AudioContext || window.webkitAudioContext)(), out = A.createMediaStreamDestination(); await A.resume().catch(() => {});
   const hiss = A.createBufferSource(), hb = A.createBuffer(1, A.sampleRate * 2, A.sampleRate), d = hb.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = (Math.random() - 0.5) * 0.004; hiss.buffer = hb; hiss.loop = true; hiss.connect(out); hiss.start();

@@ -1,78 +1,169 @@
-// Keeps 1-4 consenting participants apart by position from frame to frame.
-// Slots are places in this scan, not identities: there is no face recognition, by design. When position
-// cannot settle who is who, readings are withheld or the baseline is restarted instead of guessing.
+// Keeps 1-4 consenting participants apart from frame to frame.
+//
+// Slots are places in this scan, not identities: there is no face recognition, by design. Every observation is matched
+// by weighing all ways to explain it, including "she is hidden" and "he came back". When a second explanation fits
+// nearly as well, the slots involved are tied in a "knot" and their readings withheld until clothing colour settles it.
+// If that takes too long they are reported as unsure, so the app can leave their readings out of the summaries, but the
+// knot stays open and the doubt is lifted as soon as the clothing does settle it.
+// Colours are kept in memory for this scan only.
+import { median } from './math.js';
+
 export const MAX_PEOPLE = 4;
-const LIVE = 1; // seconds a slot is matched by motion before it counts as lost
+const LIVE = 1; // seconds a slot counts as present after it was last seen
+const FRESH = 0.5; // seen this recently, so the person cannot also be somewhere else
+const SPEED = 5, SURGE = 8; // fastest head movement considered possible (face sizes per second), and how quickly it can start
+const MARGIN = 0.6; // explanations this close in cost cannot be told apart
+const UNKNOWN = 0.6, EXTRA = 1.2; // cost of calling a head a newcomer, or an extra person when all places are known
+const HIDDEN = 0.55, TOUCH = 0.35; // heads closer than this partly cover each other; closer than this, one hides the other
+const CLEAR = 1.25; // far enough apart that one body's shoulders do not cover the other's chest
+const SAME = 0.4, OTHER = 0.55, DISTINCT = 0.4; // clothing colour distances: same person, someone else, tellable apart
+const PATIENCE = 2.5, LOOKS = 3; // seconds before saying so, and views needed
+
 const gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) / Math.max(a.size, b.size);
-/** Distance in face sizes, plus a penalty for a sudden change of size. Body-derived sizes are rough, so weigh them less. */
-const cost = (a, b) => gap(a, b) + (a.rough || b.rough ? 0.2 : 1) * Math.abs(Math.log(a.size / b.size));
+const lookGap = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]));
+const typical = looks => looks[0].map((_, k) => median(looks.map(l => l[k])));
+/** Number of heads that are really separate; detectors sometimes report one person twice. */
+export const distinct = boxes => boxes.filter((b, i) => !boxes.slice(0, i).some(a => gap(a, b) < 0.5)).length;
+
+/**
+ * How hard it is to believe that person `s`, last seen as described, is now head `b`. 0 = exactly as expected,
+ * around 1 = a sudden strong movement, Infinity = not possible. Measured in face sizes.
+ */
+function strain(s, b, t) {
+  const rough = s.rough || b.rough, noise = rough ? 0.5 : 0.35, dt = Math.max(0, t - s.t), glide = Math.min(Math.hypot(s.vx, s.vy), SPEED) * Math.min(dt, 0.6), resize = (rough ? 0.2 : 1) * Math.abs(Math.log(s.size / b.size));
+  // Likely and possible are different questions: a surprising move must not turn a participant into a stranger.
+  if (gap(s, b) + resize > 0.9 + SPEED * dt) return Infinity;
+  // People tend to keep going the way they were going, but may stop or turn.
+  const ahead = { x: s.x + s.vx * s.size * Math.min(dt, 0.6), y: s.y + s.vy * s.size * Math.min(dt, 0.6), size: s.size };
+  return (gap(ahead, b) + resize) / (noise + 0.5 * glide + Math.min(SPEED * dt, SURGE / 2 * dt * dt));
+}
+/** Cheapest way to give each place to a different person, how much better it is than the runner-up, and all plans. */
+function match(places, people, price) {
+  const plans = [], search = (n, used, cost, map) => { if (n === places.length) { plans.push({ cost, map }); return; } for (const p of people) if (!used.includes(p)) search(n + 1, [...used, p], cost + price(places[n], p), new Map(map).set(places[n], p)); };
+  search(0, [], 0, new Map()); plans.sort((a, b) => a.cost - b.cost); return { best: plans[0], lead: plans.length > 1 ? plans[1].cost - plans[0].cost : Infinity, plans };
+}
 
 export class PeopleTracker {
-  constructor(count) { this.slots = Array.from({ length: count }, () => null); this.tangled = new Set(); }
+  constructor(count) {
+    this.slots = Array.from({ length: count }, () => null);
+    this.looks = Array.from({ length: count }, () => []); // recent clothing colours, only from unobstructed views
+    this.knots = [];
+    this.unsure = new Set(); // slots already reported as unsure
+    this.met = null; // when the first head was seen
+  }
   live(i, t) { const s = this.slots[i]; return s && t - s.t <= LIVE ? s : null; }
-  allLive(t) { return this.slots.every((_, i) => this.live(i, t)); }
+  fresh(i, t) { const s = this.slots[i]; return s && t - s.t <= FRESH ? s : null; }
+  indices() { return this.slots.map((_, i) => i); }
+
+  strain(i, b, t) {
+    const v = strain(this.slots[i], b, t);
+    return this.live(i, t) ? v : Math.min(1, v); // someone who left can come back anywhere
+  }
+  /** Every way to match known people with these heads, with its cost. At most 501 for 4 people and 5 heads. */
+  explain(boxes, t, sees) {
+    const known = this.indices().filter(i => this.slots[i]), spare = known.length < this.slots.length ? UNKNOWN : EXTRA, plans = [];
+    // Not seeing someone is surprising if they were there a moment ago and this view should show them.
+    const missing = i => sees(this.slots[i]) * Math.max(0.1, 1 - (t - this.slots[i].t) / 0.6);
+    const search = (n, used, cost, map) => {
+      if (n === known.length) { plans.push({ cost: cost + spare * (boxes.length - used.length), map }); return; }
+      const i = known[n]; search(n + 1, used, cost + missing(i), map);
+      boxes.forEach((b, f) => { if (used.includes(f)) return; const v = this.strain(i, b, t); if (v < Infinity) search(n + 1, [...used, f], cost + v, new Map(map).set(i, f)); });
+    };
+    search(0, [], 0, new Map()); return plans.sort((a, b) => a.cost - b.cost);
+  }
 
   /**
-   * Whole-scene observation: every head visible now. Returns one entry per slot, { index or -1, first, restart },
-   * plus `unplaced`: heads that belong to no participant.
+   * Takes in the heads found in one view: the whole scene, part of it, or one person's crop.
+   * `sees(slot)` says how surely this view would show that person (0-1). `fill` lets heads take places never used.
+   * Returns { slots: [{ index of head or -1, first }], stranger }.
    */
-  assign(boxes, t) {
-    const out = this.slots.map(() => ({ index: -1, first: false, restart: false }));
-    const live = this.slots.map((_, i) => i).filter(i => this.live(i, t));
-    // At most 4 slots and 5 heads, so trying every pairing is cheap and exact.
-    let best = { score: Infinity, pairs: [] };
-    const search = (k, used, score, pairs) => {
-      if (score >= best.score) return;
-      if (k === live.length) { best = { score, pairs }; return; }
-      const slot = this.slots[live[k]], gate = 0.9 + 2 * (t - slot.t);
-      boxes.forEach((b, f) => { const c = cost(slot, b); if (!used.includes(f) && c <= gate) search(k + 1, [...used, f], score + c, [...pairs, [live[k], f]]); });
-      search(k + 1, used, score + 10, pairs);
-    };
-    search(0, [], 0, []);
-    for (const [i, f] of best.pairs) out[i].index = f;
-    // Remaining heads are newcomers or people coming back. Left-most in the mirrored preview goes first.
-    const taken = new Set(best.pairs.map(p => p[1])), rest = boxes.map((b, f) => ({ b, f })).filter(x => !taken.has(x.f)).sort((a, b) => b.b.x - a.b.x);
-    let unplaced = 0;
-    for (const { b, f } of rest) {
-      const open = this.slots.map((_, i) => i).filter(i => out[i].index < 0 && !live.includes(i));
-      if (!open.length) { unplaced++; continue; }
-      const lost = open.filter(i => this.slots[i]).sort((i, j) => cost(this.slots[i], b) - cost(this.slots[j], b)), fresh = open.filter(i => !this.slots[i]);
-      const i = lost.length && (!fresh.length || cost(this.slots[lost[0]], b) < 1.5) ? lost[0] : fresh[0];
-      out[i].index = f; out[i].first = !this.slots[i]; out[i].restart = !!this.slots[i] && open.length > 1;
-    }
+  observe(boxes, t, { sees = () => 1, fill = true } = {}) {
+    const all = this.indices(), [best, ...others] = this.explain(boxes, t, sees), out = all.map(i => ({ index: best.map.get(i) ?? -1, first: false }));
+    for (const p of others) { if (p.cost >= best.cost + MARGIN) break; const differ = all.filter(i => p.map.get(i) !== best.map.get(i)); if (differ.length) this.tie(differ, t); }
+    // Someone reappearing next to others could be any of them.
+    for (const [i, f] of best.map) if (!this.live(i, t)) this.tie([i, ...all.filter(j => j !== i && this.live(j, t) && gap(this.slots[j], boxes[f]) < 1.5)], t);
+    const left = boxes.map((b, f) => ({ b, f })).filter(x => ![...best.map.values()].includes(x.f)).sort((p, q) => q.b.x - p.b.x); // left-most in the mirrored preview first
+    // People accounted for: heads in view, plus anyone seen elsewhere a moment ago who cannot be one of them.
+    const elsewhere = all.filter(i => out[i].index < 0 && this.fresh(i, t) && !left.some(x => this.strain(i, { ...x.b, size: this.slots[i].size }, t) < Infinity)).length;
+    const stranger = distinct(boxes) + (this.knots.length ? 0 : elsewhere) > all.length;
+    // Numbers run left to right as seen in the preview, so give everyone a moment to be seen together first.
+    if (boxes.length) this.met ??= t;
+    const settling = this.slots.every(s => !s) && boxes.length < all.length && t - (this.met ?? t) < 1.5;
+    if (fill && !settling) for (const { f } of left) { const i = all.find(j => !this.slots[j] && out[j].index < 0); if (i === undefined) break; out[i] = { index: f, first: true }; }
     out.forEach((o, i) => { if (o.index >= 0) this.update(i, boxes[o.index], t); });
-    return { slots: out, unplaced };
+    return { slots: out, stranger };
   }
   update(i, box, t) {
-    const old = this.slots[i];
+    const old = this.slots[i], { x, y, size, rough = false } = box, dt = old ? t - old.t : 0; let vx = 0, vy = 0;
+    if (old && dt < LIVE) { // smoothed velocity, so detector noise does not look like movement
+      const k = Math.min(1, dt / 0.4); vx = old.vx + k * ((x - old.x) / size / Math.max(dt, 0.05) - old.vx); vy = old.vy + k * ((y - old.y) / size / Math.max(dt, 0.05) - old.vy);
+    }
     // A precise face box is better than a body-derived one; let the latter only keep the slot alive.
-    this.slots[i] = box.rough && old && !old.rough && t - old.t < 0.5 && gap(old, box) < 0.5 ? { ...old, t } : { ...box, t };
+    this.slots[i] = rough && old && !old.rough && dt < FRESH && gap(old, box) < 0.5 ? { ...old, t } : { x, y, size, rough, t, vx, vy };
+  }
+
+  /** Clothing colour of slot i, from a view of the body. Ignored while anyone stands close enough to cover it. */
+  see(i, look, t) {
+    if (!look || this.indices().some(j => j !== i && this.live(j, t) && gap(this.slots[i], this.slots[j]) < CLEAR)) return;
+    const knot = this.knots.find(k => k.members.has(i));
+    if (knot) { const list = knot.now.get(i) || []; list.push(look); knot.now.set(i, list); return; }
+    this.looks[i].push(look); if (this.looks[i].length > 15) this.looks[i].shift();
+  }
+  /** Puts the identity of these slots in doubt. Joining an existing knot restarts its evidence. */
+  tie(members, t) {
+    const all = new Set(members), before = new Map(members.map(i => [i, { ...this.slots[i] }])); // where they were while still certain
+    // Someone who simply came back, and whose clothing was never seen, cannot be checked: assume the same person.
+    if (all.size === 1 && this.looks[members[0]].length < LOOKS) return;
+    this.knots = this.knots.filter(k => { if (![...k.members].some(i => all.has(i))) return true; for (const i of k.members) { all.add(i); before.set(i, k.before.get(i)); } return false; });
+    this.knots.push({ members: all, since: t, now: new Map(), before });
+  }
+  /** Why slot i cannot be measured right now, or null. */
+  unclear(i, t) {
+    if (!this.unsure.has(i) && this.knots.some(k => k.members.has(i))) return 'checking who is who';
+    return this.indices().some(j => j !== i && this.live(i, t) && this.live(j, t) && gap(this.slots[i], this.slots[j]) < HIDDEN) ? 'people overlapping' : null;
   }
 
   /**
-   * Faces found in slot i's own crop. A face nearer to another participant is never credited to this one, which is
-   * how a neighbour leaning in would otherwise corrupt the readings.
+   * Settles knots whose members have separated. Returns [{ slot, sure, moved, since, alone }] when something changes. When
+   * clothing shows that two people swapped, their slots are exchanged, so a slot number keeps meaning the same person.
    */
-  claim(i, boxes, t) {
-    const me = this.live(i, t); if (!me) return { index: -1, strangers: boxes.length };
-    let index = -1, best = 0.9 + 2 * (t - me.t), strangers = 0;
-    boxes.forEach((b, k) => {
-      const mine = cost(me, b), other = Math.min(Infinity, ...this.slots.map((s, j) => j !== i && this.live(j, t) ? cost(s, b) : Infinity));
-      if (other < mine) return;
-      if (mine < best) { if (index >= 0) strangers++; best = mine; index = k; } else if (mine > 1.2) strangers++;
-    });
-    if (index >= 0) this.update(i, boxes[index], t);
-    return { index, strangers };
-  }
-
-  /** Slots whose heads are too close to be told apart by position. */
-  overlapping(t) {
-    const out = new Set();
-    for (let i = 0; i < this.slots.length; i++) for (let j = i + 1; j < this.slots.length; j++) { const a = this.live(i, t), b = this.live(j, t); if (a && b && gap(a, b) < 0.75) { out.add(i); out.add(j); } }
+  review(t) {
+    const out = [];
+    for (const k of [...this.knots]) {
+      const here = [...k.members].filter(i => this.live(i, t)), waited = t - k.since; if (!here.length) continue; // all gone; checked again on return
+      const close = here.some(i => here.some(j => i < j && gap(this.slots[i], this.slots[j]) < CLEAR)), ready = !close && here.every(i => (k.now.get(i)?.length || 0) >= LOOKS), byMotion = this.follow(k, here, t);
+      if (!byMotion && !ready && waited < PATIENCE) continue;
+      const sure = byMotion || this.settle(k, here, ready);
+      if (here.every(i => sure.has(i))) { this.knots.splice(this.knots.indexOf(k), 1); out.push(...this.release(k, sure)); continue; }
+      // Not settled. Say so once, keep looking with the newest views only.
+      for (const list of k.now.values()) if (list.length > 6) list.splice(0, list.length - 6);
+      for (const i of k.members) if (!this.unsure.has(i)) { this.unsure.add(i); out.push({ slot: i, sure: false, moved: false, since: k.since, alone: k.members.size === 1 }); }
+    }
     return out;
   }
-  /** Slots that just came out of an overlap: they may have swapped, so what was learned about them is void. */
-  untangled(t) {
-    const now = this.overlapping(t), done = [...this.tangled].filter(i => !now.has(i)); this.tangled = now; return done;
+  /** After a brief doubt, once everyone is seen in one picture again: could they have traded places? The map, if not. */
+  follow(k, here, t) {
+    if (k.members.size < 2 || here.length < k.members.size || t <= k.since || here.some(i => this.slots[i].t !== t) || here.some(i => here.some(j => i < j && gap(this.slots[i], this.slots[j]) < TOUCH))) return null;
+    const { best, lead } = match(here, [...k.members], (place, person) => strain(k.before.get(person), this.slots[place], t));
+    return lead > MARGIN && best.cost < here.length ? best.map : null;
+  }
+  /** Which known person's clothing is at each visible place? Returns a Map from place to person, only certain ones. */
+  settle(k, here, ready) {
+    const known = [...k.members].every(i => this.looks[i].length >= LOOKS), sure = new Map(), one = k.members.size === 1;
+    if (!ready || !known) return one ? new Map([[here[0], here[0]]]) : sure; // nothing to compare
+    const now = new Map(here.map(i => [i, typical(k.now.get(i))])), was = new Map([...k.members].map(i => [i, typical(this.looks[i])])), fit = (place, person) => lookGap(now.get(place), was.get(person));
+    // Alone, only a clear mismatch matters: it means someone else may have taken the place.
+    if (one) return fit(here[0], here[0]) < OTHER ? new Map([[here[0], here[0]]]) : sure;
+    const { best, plans } = match(here, [...k.members], fit), rivals = plans.filter(p => p.cost < best.cost + DISTINCT);
+    // A place is certain when the match is good and every plan that fits nearly as well agrees about it.
+    for (const [place, person] of best.map) if (fit(place, person) < SAME && rivals.every(p => p.map.get(place) === person)) sure.set(place, person);
+    return sure;
+  }
+  /** Every visible place is certain: give each person their own slot back. Those not in view keep the places left over. */
+  release(k, sure) {
+    const members = [...k.members], old = new Map(members.map(i => [i, this.slots[i]])), from = new Map([...sure].map(([place, person]) => [person, place])), spare = members.filter(i => !sure.has(i));
+    for (const p of members.filter(p => !from.has(p))) from.set(p, spare.includes(p) ? spare.splice(spare.indexOf(p), 1)[0] : null);
+    for (const [p, place] of from) if (place === null) from.set(p, spare.shift());
+    return members.map(p => { this.slots[p] = old.get(from.get(p)); this.unsure.delete(p); return { slot: p, sure: true, moved: from.get(p) !== p, since: k.since }; });
   }
 }

@@ -41,8 +41,9 @@ export function orientationFromLandmarks(P) {
   return Z && anglesFromAxes(X, cross(Z, X), Z);
 }
 
-export function measureFace(landmarks, width, height, blendshapes = [], matrix = null) {
-  const out = new Reading();
+/** `keepRaw` also records values that were withheld for low confidence, for the engine lab only. */
+export function measureFace(landmarks, width, height, blendshapes = [], matrix = null, keepRaw = false) {
+  const out = new Reading(keepRaw);
   if (!landmarks?.length) return out.missAll('face', 'no face');
   if (landmarks.length < 478 || !(width > 0) || !(height > 0)) return out.missAll('face', 'incomplete landmarks');
   // z is on roughly the same scale as x, so the x scale converts it to pixels.
@@ -78,8 +79,8 @@ export function measureFace(landmarks, width, height, blendshapes = [], matrix =
       openQ: ramp(open, 0.08, 0.18) * (finite(closed) ? 1 - ramp(closed, 0.4, 0.7) : 0.9),
     };
   }).filter(Boolean);
-  const eyeQ = eyes.length ? Math.max(...eyes.map(e => e.sizeQ)) : 0;
-  out.set('eyeOpen', eyes.length ? eyes.reduce((s, e) => s + e.open, 0) / eyes.length : null, base * frontal * eyeQ, fw);
+  const eyeQ = eyes.length ? Math.max(...eyes.map(e => e.sizeQ)) : 0, ew = base * frontal >= 0.35 ? 'eyes too small' : fw;
+  out.set('eyeOpen', eyes.length ? eyes.reduce((s, e) => s + e.open, 0) / eyes.length : null, base * frontal * eyeQ, ew);
   const w = eyes.map(e => e.sizeQ * e.openQ), W = w.reduce((s, x) => s + x, 0);
   // A closed lid hides the iris; the model still returns a point, but it is a guess.
   if (!eyes.some(e => e.openQ > 0.2)) out.miss('irisOffset', 'eyes closed').miss('irisVertical', 'eyes closed');
@@ -97,7 +98,7 @@ export function measureFace(landmarks, width, height, blendshapes = [], matrix =
   out.set('mouthOpen', norm(sub(P(13), P(14))) / span, mq, fw).set('mouthWidth', norm(sub(P(61), P(291))) / span, mq, fw);
   const pair = (l, r) => finite(shapes[l]) && finite(shapes[r]) ? (shapes[l] + shapes[r]) / 2 : null;
   out.set('smile', pair('mouthSmileLeft', 'mouthSmileRight'), mq, fw)
-    .set('blink', pair('eyeBlinkLeft', 'eyeBlinkRight'), mq * eyeQ, fw)
+    .set('blink', pair('eyeBlinkLeft', 'eyeBlinkRight'), mq * eyeQ, ew)
     .set('jaw', finite(shapes.jawOpen) ? shapes.jawOpen : null, mq, fw);
   return out;
 }

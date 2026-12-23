@@ -11,7 +11,7 @@ const LIMITS = {
 const FLOOR = Object.fromEntries(METRICS.map(m => [m.key, m.floor ?? 1])), CIRC = new Set(METRICS.filter(m => m.circular).map(m => m.key));
 
 export class Calibrator {
-  constructor({ from = 0.5, to = 5, minSamples = 8 } = {}) { Object.assign(this, { from, to, minSamples }); this.rows = []; this.result = null; }
+  constructor({ from = 0.5, to = 5, minSamples = 5 } = {}) { Object.assign(this, { from, to, minSamples }); this.rows = []; this.result = null; }
   add(row) {
     if (this.result) return;
     if (row.t >= this.from && row.t < this.to) this.rows.push(row);
