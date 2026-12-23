@@ -1,8 +1,9 @@
 name: tests
 on:
   push:
-    branches: ['claude/**']
+    branches: ['claude/**', 'chatgpt/**']
   pull_request:
+    branches: [main] # pull requests between branches are covered by the push
 permissions:
   contents: read
 jobs:
@@ -18,7 +19,7 @@ jobs:
       fail-fast: false
       matrix: { engine: [chromium, webkit] }
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45 # installing WebKit alone has taken 16 minutes
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6

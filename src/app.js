@@ -244,9 +244,10 @@ function revive(attempt) {
 /** Whether there is a picture that has not been looked at. */
 function newFrame(t) {
   if (live.silent) { if (!live.frameReady && newPixels(live)) arrived(0, 'callback'); live.frameAt = performance.now(); } // the picture read now is at least this new
-  // Frozen, or did only the announcements stop? If the pixels keep changing, compare pixels from now on.
-  else if (live.watch.frozen && t - live.sampledAt > 0.3) {
-    if (live.sampledAt < live.watch.since) live.sample = null; live.sampledAt = t; live.changes = newPixels(live) ? live.changes + 1 : 0;
+  // No announcement for a while: is the picture frozen, or did only the announcements stop? If the pixels keep changing,
+  // compare pixels from now on. This is known before the camera counts as frozen, so nothing is reconnected in vain.
+  else if (t - live.watch.last > 0.5 && t - live.sampledAt > 0.2) {
+    if (live.sampledAt <= live.watch.last) { live.sample = null; live.changes = 0; } live.sampledAt = t; if (newPixels(live)) live.changes++;
     if (live.changes >= 3) { live.silent = true; log('The browser stopped announcing camera frames; comparing pictures instead'); }
   }
   return live.frameReady && !scan.interrupted.video;
