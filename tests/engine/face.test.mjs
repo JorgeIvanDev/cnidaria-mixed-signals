@@ -50,8 +50,18 @@ test('confidence falls with turn, distance and cropping', () => {
   const q = o => measureFace(face(o), 640, 480, shapes()).q;
   assert.ok(q({}).mouthOpen > 0.9); assert.ok(q({ yaw: 48 }).mouthOpen < 0.7);
   assert.equal(measureFace(face({ yaw: 62 }), 640, 480, shapes()).why.mouthOpen, 'head turned too far');
-  assert.equal(measureFace(face({ scale: 3 }), 640, 480, shapes()).why.headTilt, 'face too small');
+  assert.equal(measureFace(face({ scale: 1.3 }), 640, 480, shapes()).why.headTilt, 'face too small');
   assert.equal(measureFace(face({ cx: 0 }), 640, 480, shapes()).why.headTilt, 'face partly out of frame');
+});
+test('eyes of 15 px are measured with moderate confidence, 11 px are not', () => {
+  const at = eye => measureFace(face({ scale: eye / 2.6, gazeX: 0.1 }), 640, 480, shapes()); near(at(15).values.irisOffset, 0.1, 0.01); assert.ok(at(15).q.irisOffset > 0.4 && at(15).q.irisOffset < 0.6, at(15).q.irisOffset);
+  assert.equal(at(11).values.irisOffset, undefined); assert.equal(at(11).why.irisOffset, 'eyes too small or narrowed');
+});
+test('grainy pictures: fine detail of small faces is withheld with a reason, head tilt is kept', () => {
+  const at = (scale, clarity) => measureFace(face({ scale, roll: 12, gazeX: 0.1 }), 640, 480, shapes(), null, false, clarity), far = at(4.8, 2.5), fine = at(4.8, 12), near5 = at(14, 2.6);
+  for (const k of ['mouthOpen', 'smile', 'jaw', 'irisOffset', 'eyeOpen']) { assert.equal(far.values[k], undefined, k); assert.ok(['too dark or grainy', 'eyes too small'].includes(far.why[k]), k + ': ' + far.why[k]); }
+  near(far.values.headTilt, 12, 0.5); assert.ok(far.q.headTilt > 0.5 && far.q.headTilt < fine.q.headTilt); assert.equal(far.why.headPitch, 'too dark or grainy', 'nod is the angle that grain shifts most');
+  assert.deepEqual(fine.q, at(4.8, null).q, 'a clear picture changes nothing'); assert.ok(near5.q.mouthOpen > 0.95 && near5.q.irisOffset > 0.5 && near5.q.irisOffset < 0.8, 'a large face survives grain');
 });
 test('missing face or blendshapes are explained per metric', () => {
   assert.equal(measureFace(null, 640, 480).why.smile, 'no face');

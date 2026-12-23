@@ -1,15 +1,28 @@
 name: tests
 on:
   push:
-    branches: ['claude/**']
+    branches: ['claude/**', 'chatgpt/**']
   pull_request:
+    branches: [main] # pull requests between branches are covered by the push
 permissions:
   contents: read
 jobs:
   engine:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm test
+  browser:
+    strategy:
+      fail-fast: false
+      matrix: { engine: [chromium, webkit] }
+    runs-on: ubuntu-latest
+    timeout-minutes: 45 # installing WebKit alone has taken 16 minutes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - run: pip install playwright && python -m playwright install --with-deps ${{ matrix.engine }}
+      - run: python tests/e2e/smoke.py --engine ${{ matrix.engine }}

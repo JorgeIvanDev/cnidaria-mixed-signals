@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AudioPipeline, PitchTracker, Resampler, Windower, YAMNET_SAMPLES, level, readScores, rhythm } from '../../src/engine/audio.js';
+import { AudioPipeline, PitchTracker, Resampler, Windower, YAMNET_SAMPLES, level, readScores } from '../../src/engine/audio.js';
+import { denoise, noiseProfile } from '../../src/engine/denoise.js';
 import { H as V05 } from '../../src/helpers.js';
 import { tone, voice, rms, rng } from './synthetic.mjs';
 const db = x => 20 * Math.log10(x), gain = (f, sr) => { const x = tone(f, sr, sr), y = new Resampler(sr).push(x).samples; return db(rms(y.subarray(400)) / rms(x)); };
@@ -47,13 +48,15 @@ test('lost audio starts a new window instead of splicing across the gap', () => 
   const lost = [15 * 2048 / 48000, 15 * 2048 / 48000 + 1]; assert.equal(p.gaps, 1); assert.equal(p.lost, 48000); assert.ok(out.length > 0);
   for (const w of out) assert.ok(w.end <= lost[0] + 1e-3 || w.start >= lost[1] - 1e-3);
 });
-test('rhythm finds a 5 Hz pulse and ignores steady sound', () => {
-  const t = tone(400, 16000, 15600), pulsed = t.map((x, i) => x * Math.max(0, Math.sin(2 * Math.PI * 5 * i / 16000)));
-  const r = rhythm(pulsed); assert.ok(Math.abs(r.rate - 5) < 0.3 && r.strength > 0.6, JSON.stringify(r)); assert.equal(rhythm(t).strength, 0);
-});
 const seg = o => ({ classifications: [{ categories: Object.entries(o).map(([categoryName, score]) => ({ categoryName, score })) }] });
 test('scores: padded remainder is ignored, missing laughter is null, baby laughter excluded', () => {
   const two = [seg({ Speech: 0.9, Laughter: 0.01 }), seg({ Silence: 1, Laughter: 0 })];
   assert.equal(readScores(two).top, 'Speech'); assert.equal(V05.classify(two).top, 'Silence');
   assert.equal(readScores([seg({ Speech: 0.9 })]).score, null); assert.equal(readScores([seg({ 'Baby laughter': 0.9, Giggle: 0.2 })]).score, 0.2); assert.equal(readScores([]), null);
+});
+test('scores report the strongest sound that could be mistaken for a laugh', () => { assert.equal(readScores([seg({ Laughter: 0.05, Cough: 0.6, Sniff: 0.1 })]).rival, 0.6); });
+test('noise reduction: transparent without a profile, cuts steady noise, keeps the voice', () => {
+  const r = rng(3), hiss = n => Float32Array.from({ length: n }, () => 0.02 * (r() - 0.5)), prof = noiseProfile([hiss(16000)]), v = voice(300, 16000, 15600), none = denoise(v, new Float32Array(257));
+  assert.ok(v.every((x, i) => Math.abs(x - none[i]) < 1e-5)); assert.equal(denoise(v, null), v); assert.equal(noiseProfile([]), null);
+  assert.ok(db(rms(denoise(hiss(15600), prof)) / rms(hiss(15600))) < -14); assert.ok(Math.abs(db(rms(denoise(v, prof)) / rms(v))) < 0.5);
 });

@@ -30,10 +30,10 @@ export const METRICS = [
 
 /** Collects metrics for one inference: `values`, `q` (confidence) and `why` (reason when missing). */
 export class Reading {
-  constructor() { this.values = {}; this.q = {}; this.why = {}; }
+  constructor(keepRaw = false) { this.values = {}; this.q = {}; this.why = {}; if (keepRaw) this.raw = {}; }
   /** `reason` explains low confidence; `absent` explains a value that could not be computed at all. */
   set(key, value, confidence, reason = 'low confidence', absent = 'not measurable') {
-    const c = clamp(finite(confidence) ? confidence : 0, 0, 1);
+    const c = clamp(finite(confidence) ? confidence : 0, 0, 1); if (this.raw && finite(value)) this.raw[key] = value;
     if (c < MIN_CONFIDENCE) return this.miss(key, reason);
     if (!finite(value)) return this.miss(key, absent);
     delete this.why[key];

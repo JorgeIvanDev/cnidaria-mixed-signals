@@ -145,22 +145,8 @@ export class PitchTracker {
   }
 }
 
-/** Rate and regularity (0-1) of loudness pulses at 2.5-9 Hz. Speech pulses too: supporting evidence only. */
-export function rhythm(samples, rate = YAMNET_RATE) {
-  const hop = Math.round(rate / 100), n = Math.floor(samples.length / hop);
-  if (n < 60) return null;
-  const env = new Float32Array(n);
-  for (let i = 0; i < n; i++) { let s = 0; for (let j = i * hop; j < (i + 1) * hop; j++) s += samples[j] ** 2; env[i] = Math.sqrt(s / hop); }
-  const mean = env.reduce((a, b) => a + b, 0) / n; let v0 = 0;
-  for (let i = 0; i < n; i++) { env[i] -= mean; v0 += env[i] ** 2; }
-  if (mean < 1e-4 || Math.sqrt(v0 / n) < 0.15 * mean) return { rate: null, strength: 0 };
-  const ac = []; for (let k = 0; k <= 41; k++) { let s = 0; for (let i = 0; i + k < n; i++) s += env[i] * env[i + k]; ac.push(s / v0 * n / (n - k)); }
-  const peaks = []; for (let k = 11; k <= 40; k++) if (ac[k] > 0 && ac[k] > ac[k - 1] && ac[k] >= ac[k + 1]) peaks.push(k);
-  // Multiples of the true period score about as well, so take the shortest near-best lag.
-  const strongest = Math.max(0, ...peaks.map(k => ac[k])), best = peaks.find(k => ac[k] >= 0.85 * strongest);
-  return best ? { rate: 100 / best, strength: Math.min(1, ac[best]) } : { rate: null, strength: 0 };
-}
-
+// Sounds the model confuses with laughter. On labelled clips these caused most false alarms.
+const RIVALS = ['Cough', 'Sneeze', 'Throat clearing', 'Sniff', 'Baby cry, infant cry', 'Crying, sobbing', 'Whimper', 'Baby laughter'];
 const LAUGH = /^(laughter|giggle|snicker|belly laugh|chuckle, chortle|chuckle|chortle)$/i;
 /** Reads an AudioClassifier result. Missing laughter categories give null, not a score of 0. */
 export function readScores(result) {
@@ -172,6 +158,6 @@ export function readScores(result) {
   const laughs = cats.filter(c => LAUGH.test(name(c))), top = cats.reduce((a, b) => a.score >= b.score ? a : b);
   return {
     score: laughs.length ? Math.max(...laughs.map(c => c.score)) : null, top: name(top), topScore: top.score,
-    speech: find('Speech'), labels: laughs.map(c => ({ label: name(c), score: c.score })),
+    speech: find('Speech'), rival: Math.max(0, ...RIVALS.map(n => find(n) ?? 0)), labels: laughs.map(c => ({ label: name(c), score: c.score })),
   };
 }

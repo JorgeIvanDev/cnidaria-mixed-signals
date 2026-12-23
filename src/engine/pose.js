@@ -49,21 +49,12 @@ export function measurePose(landmarks, width, height, world = null) {
   return out;
 }
 
-/** True when the pose's nose sits in (or near) the face box; null when it cannot be judged. */
-export function samePerson(face, pose) {
-  if (!face?.length || !pose?.length || (pose[0].visibility ?? 0) < VISIBLE) return null;
-  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-  for (const p of face) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); y0 = Math.min(y0, p.y); y1 = Math.max(y1, p.y); }
-  const mx = (x1 - x0) * 0.4, my = (y1 - y0) * 0.4, n = pose[0];
-  return n.x >= x0 - mx && n.x <= x1 + mx && n.y >= y0 - my && n.y <= y1 + my;
-}
-
 /**
  * Self-scan guard. A frame that may hold a second person yields no measurements at all;
  * repeated sightings end the scan. One-frame ghosts no longer kill a session as in V0.5.
  */
 export class PersonGuard {
-  constructor({ limit = 3, window = 1.5 } = {}) { this.limit = limit; this.window = window; this.hits = []; this.total = 0; }
+  constructor({ limit = 3, window = 3 } = {}) { this.limit = limit; this.window = window; this.hits = []; this.total = 0; }
   check(suspect, t) {
     this.hits = this.hits.filter(h => t - h <= this.window);
     if (suspect) { this.hits.push(t); this.total++; }
